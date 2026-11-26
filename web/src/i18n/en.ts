@@ -1,3 +1,4 @@
+import { configFile } from './configFile';
 import { control } from './control';
 import { dashboard } from './dashboard';
 import { device } from './device';
@@ -566,6 +567,7 @@ export const en = {
   ...control.en,
   ...plan.en,
   ...ev.en,
+  ...configFile.en,
 };
 
 export type Messages = { [K in keyof typeof en]: string };

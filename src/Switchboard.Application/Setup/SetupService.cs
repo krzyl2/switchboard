@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -31,6 +32,10 @@ public sealed record ValidationOutcome(SetupValidation Validation, ImmutableArra
     public bool Valid => Issues.All(i => i.Severity != IssueSeverity.Error);
 }
 
+/// <summary>What GET api/setup/file answers: the file as text, byte for byte, and the runtime parser's issues at their lines.</summary>
+/// <param name="Text">Null when there is no file or it cannot be read as UTF-8 text (see <paramref name="Problem"/>).</param>
+public sealed record FileView(bool Exists, string? Text, string? Revision, string? Problem, ImmutableArray<SetupIssue> Issues);
+
 public abstract record SaveResult
 {
     /// <param name="Reloaded">The running add-on read the new file within Setup:ReloadConfirmTimeout.</param>
@@ -52,6 +57,7 @@ public abstract record SaveResult
 public sealed class SetupService
 {
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private readonly ISetupDocumentStore _store;
     private readonly ISetupDocumentCodec _codec;
@@ -203,55 +209,149 @@ public sealed class SetupService
                 return new SaveResult.Saved(unchanged, null, true, prepared.Parsed.Status);
             }
 
-            // Subscribed before the write, so the reload of it cannot be missed.
-            var reloaded = new TaskCompletionSource<ConfigurationReloaded>(TaskCreationOptions.RunContinuationsAsynchronously);
-            string? expected = null;
-            void OnReloaded(object? sender, ConfigurationReloaded reload)
-            {
-                if (Volatile.Read(ref expected) is { } fingerprint && string.Equals(reload.Fingerprint, fingerprint, StringComparison.Ordinal))
-                {
-                    reloaded.TrySetResult(reload);
-                }
-            }
-
-            _reloads.Reloaded += OnReloaded;
-            try
-            {
-                var outcome = _store.Write(prepared.Text, baseRevision);
-                if (outcome is SaveOutcome.Conflict conflict)
-                {
-                    return new SaveResult.Conflict(conflict.CurrentRevision);
-                }
-
-                var saved = (SaveOutcome.Saved)outcome;
-                if (!_reloads.Watching)
-                {
-                    // Nothing reads the file in this process (a test host): nothing to wait for.
-                    return new SaveResult.Saved(saved.Revision, saved.Backup, false, null);
-                }
-
-                Volatile.Write(ref expected, saved.Revision);
-                _reloads.RequestCheck();
-                try
-                {
-                    var reload = await reloaded.Task.WaitAsync(_options.ReloadConfirmTimeout, _hostTime, cancellationToken).ConfigureAwait(false);
-                    return new SaveResult.Saved(saved.Revision, saved.Backup, true, reload.Status);
-                }
-                catch (TimeoutException)
-                {
-                    _logger.LogWarning("The saved configuration was not reloaded within {Timeout}; the running add-on reads it at its next check", _options.ReloadConfirmTimeout);
-                    return new SaveResult.Saved(saved.Revision, saved.Backup, false, null);
-                }
-            }
-            finally
-            {
-                _reloads.Reloaded -= OnReloaded;
-            }
+            return await WriteAndConfirmAsync(prepared.Text, baseRevision, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             _saveGate.Release();
         }
+    }
+
+    /// <summary>The file as text for the expert editor, exactly as it is on disk, with the runtime parser's issues at their lines.</summary>
+    public FileView LoadFile()
+    {
+        var document = _store.Read();
+        return new FileView(document.Exists, document.Text, document.Revision, document.Problem, document.Text is { } text ? CheckText(text).Issues : []);
+    }
+
+    /// <summary>
+    /// The text checked the way the running add-on reads its file (size cap, strict UTF-8, YAML rules, schema); the wizard's own
+    /// checks (discovery, readouts, self-test evidence) are not run. Nothing is written.
+    /// </summary>
+    public (ConfigurationResult? Parsed, ImmutableArray<SetupIssue> Issues) CheckText(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        byte[] bytes;
+        try
+        {
+            bytes = StrictUtf8.GetBytes(text);
+        }
+        catch (EncoderFallbackException)
+        {
+            return (null, [SetupIssue.Error(SetupIssueCodes.DocumentInvalid, null, "The text holds a character that cannot be written as UTF-8.")]);
+        }
+
+        var parsed = _codec.Parse(bytes, _signalTime.GetUtcNow());
+        return (parsed, [.. parsed.Errors.Select(e => FromText(e, IssueSeverity.Error)), .. parsed.Warnings.Select(w => FromText(w, IssueSeverity.Warning))]);
+    }
+
+    /// <summary>
+    /// Saves the text byte for byte (comments, order and every section the wizard does not edit stay as typed), atomically with a
+    /// backup, then waits for the running add-on to hot-load it. Only an existing, readable file is edited here: the first file and the
+    /// replacement of an unreadable one go through the wizard, which carries the not-a-protective-device acknowledgement (SAFE-06).
+    /// Refused while the parser finds an error; warnings do not block.
+    /// </summary>
+    public async Task<SaveResult> SaveTextAsync(string text, string? baseRevision, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        await _saveGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var current = _store.Read();
+            if (!string.Equals(current.Revision, baseRevision, StringComparison.Ordinal))
+            {
+                return new SaveResult.Conflict(current.Revision);
+            }
+
+            if (current.Text is null)
+            {
+                return new SaveResult.Refused([SetupIssue.Error(
+                    SetupIssueCodes.DocumentInvalid,
+                    null,
+                    current.Exists
+                        ? $"The current file cannot be read ({current.Problem ?? "not UTF-8 text"}); replace it with the setup wizard."
+                        : "There is no configuration file yet; create it with the setup wizard.")]);
+            }
+
+            var (parsed, issues) = CheckText(text);
+            if (parsed is null || issues.Any(i => i.Severity == IssueSeverity.Error))
+            {
+                return new SaveResult.Refused(issues);
+            }
+
+            // Nothing changed: no write, no backup; the file in force is already this one.
+            if (string.Equals(current.Text, text, StringComparison.Ordinal))
+            {
+                return new SaveResult.Saved(current.Revision!, null, true, parsed.Status);
+            }
+
+            return await WriteAndConfirmAsync(text, baseRevision, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _saveGate.Release();
+        }
+    }
+
+    /// <summary>Writes the text (refused when the file moved off <paramref name="baseRevision"/>) and waits for the running add-on to reload it. Called under the save gate.</summary>
+    private async Task<SaveResult> WriteAndConfirmAsync(string text, string? baseRevision, CancellationToken cancellationToken)
+    {
+        // Subscribed before the write, so the reload of it cannot be missed.
+        var reloaded = new TaskCompletionSource<ConfigurationReloaded>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? expected = null;
+        void OnReloaded(object? sender, ConfigurationReloaded reload)
+        {
+            if (Volatile.Read(ref expected) is { } fingerprint && string.Equals(reload.Fingerprint, fingerprint, StringComparison.Ordinal))
+            {
+                reloaded.TrySetResult(reload);
+            }
+        }
+
+        _reloads.Reloaded += OnReloaded;
+        try
+        {
+            var outcome = _store.Write(text, baseRevision);
+            if (outcome is SaveOutcome.Conflict conflict)
+            {
+                return new SaveResult.Conflict(conflict.CurrentRevision);
+            }
+
+            var saved = (SaveOutcome.Saved)outcome;
+            if (!_reloads.Watching)
+            {
+                // Nothing reads the file in this process (a test host): nothing to wait for.
+                return new SaveResult.Saved(saved.Revision, saved.Backup, false, null);
+            }
+
+            Volatile.Write(ref expected, saved.Revision);
+            _reloads.RequestCheck();
+            try
+            {
+                var reload = await reloaded.Task.WaitAsync(_options.ReloadConfirmTimeout, _hostTime, cancellationToken).ConfigureAwait(false);
+                return new SaveResult.Saved(saved.Revision, saved.Backup, true, reload.Status);
+            }
+            catch (TimeoutException)
+            {
+                _logger.LogWarning("The saved configuration was not reloaded within {Timeout}; the running add-on reads it at its next check", _options.ReloadConfirmTimeout);
+                return new SaveResult.Saved(saved.Revision, saved.Backup, false, null);
+            }
+        }
+        finally
+        {
+            _reloads.Reloaded -= OnReloaded;
+        }
+    }
+
+    /// <summary>A runtime parser issue for the text editor: its document path and, when the document holds it, its line and column.</summary>
+    private static SetupIssue FromText(ConfigurationIssue issue, IssueSeverity severity)
+    {
+        var args = ImmutableDictionary<string, string>.Empty.Add("issue", issue.Code);
+        if (issue.Line is { } line)
+        {
+            args = args.Add("line", line.ToString(CultureInfo.InvariantCulture)).Add("column", (issue.Column ?? 1).ToString(CultureInfo.InvariantCulture));
+        }
+
+        return new SetupIssue(SetupIssueCodes.DocumentInvalid, severity, null, issue.Path.Length == 0 ? null : issue.Path, issue.Message, args);
     }
 
     /// <summary>The entities of a draft, the meter first; the wizard leases them so their readouts and refresh are known.</summary>

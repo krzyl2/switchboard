@@ -49,7 +49,7 @@ afterEach(() => {
   document.documentElement.removeAttribute('data-theme');
 });
 
-const ROUTES = ['#/', '#/flows', '#/setup', '#/setup/5', '#/devices', '#/devices/heater_l1', '#/guard', '#/log', '#/signals', '#/status'];
+const ROUTES = ['#/', '#/flows', '#/setup', '#/setup/5', '#/devices', '#/devices/heater_l1', '#/guard', '#/log', '#/signals', '#/config', '#/status'];
 
 // The runtime shell: the mockup's navigation, on every page the mode banner (MODE-02: whether
 // Switchboard switches anything right now, as the add-on reports it) and the statement that this is
@@ -152,6 +152,7 @@ describe('shell', () => {
       '06Plan doby',
       '07Dziennik decyzji',
       'Sygnały',
+      'Plik konfiguracji',
       'Stan',
     ]);
     // Every screen of the mockup is built: no entry is left that is listed but disabled.
@@ -212,6 +213,7 @@ describe('parseRoute', () => {
     ['#/guard', { page: 'limits' }],
     ['#/log', { page: 'log' }],
     ['#/signals', { page: 'signals' }],
+    ['#/config', { page: 'config' }],
     ['#/status', { page: 'status' }],
   ])('%s', (hash, route) => {
     expect(parseRoute(hash)).toEqual(route);

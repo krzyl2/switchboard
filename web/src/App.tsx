@@ -2,6 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useErrorBoundary, useState } from 'preact/hooks';
 import type { ConnectionState, Status } from './api/status';
 import { PRODUCT_NAME } from './config';
+import { ConfigFilePage } from './ConfigFile';
 import { ControlBlock, modeKind, type ModeKind } from './ControlBlock';
 import { Dashboard } from './Dashboard';
 import { DecisionLog } from './DecisionLog';
@@ -107,6 +108,7 @@ export type Route =
   | { page: 'setup'; step: StepName }
   | { page: 'log' }
   | { page: 'signals' }
+  | { page: 'config' }
   | { page: 'status' };
 
 // Hash routes: ingress serves the page under a per-session path prefix, and a fragment never leaves
@@ -120,6 +122,7 @@ const HREF: Record<Route['page'], string> = {
   setup: '#/setup',
   log: '#/log',
   signals: '#/signals',
+  config: '#/config',
   status: '#/status',
 };
 
@@ -129,6 +132,7 @@ export function parseRoute(hash: string): Route {
   if (hash === HREF.plan) return { page: 'plan' };
   if (hash === HREF.log) return { page: 'log' };
   if (hash === HREF.signals) return { page: 'signals' };
+  if (hash === HREF.config) return { page: 'config' };
   if (hash === HREF.status) return { page: 'status' };
   if (hash === HREF.setup || hash.startsWith(`${HREF.setup}/`)) return { page: 'setup', step: parseSetupStep(hash) };
   if (hash === HREF.device) return { page: 'device', id: null };
@@ -169,6 +173,7 @@ const SCREENS: readonly NavItem[] = [
 
 const DIAGNOSTICS: readonly NavItem[] = [
   { index: '', page: 'signals', label: 'navSignals' },
+  { index: '', page: 'config', label: 'configFile.nav' },
   { index: '', page: 'status', label: 'navStatus' },
 ];
 
@@ -319,6 +324,7 @@ function Shell({ lang }: { lang: Lang }) {
             {route.page === 'setup' && <Setup lang={lang} step={route.step} />}
             {route.page === 'log' && <DecisionLog lang={lang} />}
             {route.page === 'signals' && <SignalsPage lang={lang} />}
+            {route.page === 'config' && <ConfigFilePage />}
             {route.page === 'status' && <StatusPage lang={lang} />}
           </PageBoundary>
           <aside class="card disclaimer" role="note">

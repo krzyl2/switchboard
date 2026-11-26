@@ -38,6 +38,9 @@ public sealed class SetupEndpointTests
     [InlineData("POST", "/api/setup/validate", "text/plain")]
     [InlineData("POST", "/api/setup/save", null)]
     [InlineData("POST", "/api/setup/save", "application/x-www-form-urlencoded")]
+    [InlineData("POST", "/api/setup/file/validate", "text/plain")]
+    [InlineData("POST", "/api/setup/file/save", null)]
+    [InlineData("POST", "/api/setup/file/save", "text/yaml")]
     [InlineData("POST", "/api/setup/self-test", "text/plain")]
     [InlineData("POST", "/api/control", "text/plain")]
     [InlineData("POST", "/api/control", "multipart/form-data")]
@@ -222,6 +225,45 @@ public sealed class SetupEndpointTests
     }
 
     [Fact]
+    public async Task File_editor_reads_checks_and_saves_the_text_byte_for_byte()
+    {
+        using var root = new TempWebRoot();
+        using var factory = ReplayHost(root, new SteppableTime(At(7, 0)));
+        var file = Json(await SendAsync(factory, "GET", "/api/setup/file"));
+        Assert.Equal(TestConfigurations.Example, file.GetProperty("text").GetString());
+        var revision = file.GetProperty("revision").GetString();
+        var edited = TestConfigurations.Example + "# changed by hand in the editor\n";
+        var broken = TestConfigurations.Example.Replace("rated_current_a: 7.0", "rated_current_a: banana", StringComparison.Ordinal);
+        Assert.NotEqual(TestConfigurations.Example, broken);
+
+        var check = Json(await SendAsync(factory, "POST", "/api/setup/file/validate", "application/json", JsonSerializer.Serialize(new { text = broken }, Web)));
+        var refused = await SendAsync(factory, "POST", "/api/setup/file/save", "application/json", JsonSerializer.Serialize(new { text = broken, baseRevision = revision }, Web));
+        var saved = await SendAsync(factory, "POST", "/api/setup/file/save", "application/json", JsonSerializer.Serialize(new { text = edited, baseRevision = revision }, Web));
+        var stale = await SendAsync(factory, "POST", "/api/setup/file/save", "application/json", JsonSerializer.Serialize(new { text = TestConfigurations.Example, baseRevision = revision }, Web));
+
+        Assert.False(check.GetProperty("valid").GetBoolean());
+        var issue = check.GetProperty("issues").EnumerateArray().First(i => i.GetProperty("severity").GetString() == "error");
+        Assert.True(issue.GetProperty("args").TryGetProperty("line", out _));
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, refused.Response.StatusCode);
+        Assert.Equal(StatusCodes.Status200OK, saved.Response.StatusCode);
+        Assert.Equal(StatusCodes.Status409Conflict, stale.Response.StatusCode);
+        Assert.Equal("revision_conflict", Json(stale).GetProperty("code").GetString());
+        Assert.Equal(edited, File.ReadAllText(ConfigPath(root)));
+    }
+
+    [Fact]
+    public async Task Unknown_keys_in_a_file_save_are_refused()
+    {
+        using var root = new TempWebRoot();
+        using var factory = ReplayHost(root, new SteppableTime(At(7, 0)));
+
+        var context = await SendAsync(factory, "POST", "/api/setup/file/save", "application/json", """{"text":"x: 1\n","baseRevision":null,"force":true}""");
+
+        Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
+        Assert.Equal(TestConfigurations.Example, File.ReadAllText(ConfigPath(root)));
+    }
+
+    [Fact]
     public async Task Decision_history_pages_the_retained_files()
     {
         using var root = new TempWebRoot();
@@ -389,6 +431,8 @@ public sealed class SetupSpaContractTests
         clock.Advance(SetupEndpointTests.At(7, 47, 10) - clock.GetUtcNow());
         var selfTest = await Get(factory, $"/api/setup/self-test/{started.GetProperty("id").GetString()}");
         var refusal = await Post(factory, "/api/setup/save", new { draft = parsed with { Acknowledgements = new AcknowledgementsDraft() }, baseRevision = draft.GetProperty("revision").GetString() }, StatusCodes.Status422UnprocessableEntity);
+        var file = await Get(factory, "/api/setup/file");
+        var fileCheck = await Post(factory, "/api/setup/file/validate", new { text = TestConfigurations.Example.Replace("rated_current_a: 7.0", "rated_current_a: banana", StringComparison.Ordinal) }, StatusCodes.Status200OK);
         var saved = await Post(factory, "/api/setup/save", new { draft = parsed with { Acknowledgements = new AcknowledgementsDraft { NotProtective = true, CommentsDropped = true } }, baseRevision = draft.GetProperty("revision").GetString() }, StatusCodes.Status200OK);
         PublishConfiguration(factory);
         var evidence = await Get(factory, "/api/setup/evidence");
@@ -407,6 +451,8 @@ public sealed class SetupSpaContractTests
         Compare("setup-self-test.sample.json", selfTest);
         Compare("setup-refusal.sample.json", refusal);
         Compare("setup-saved.sample.json", saved);
+        Compare("setup-file.sample.json", file);
+        Compare("setup-file-check.sample.json", fileCheck);
         Compare("setup-evidence.sample.json", evidence);
         Compare("mode.sample.json", mode);
         Compare("decision-history.sample.json", history);

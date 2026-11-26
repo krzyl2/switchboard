@@ -1,0 +1,7 @@
+{
+  "exists": true,
+  "text": "schema_version: 1\n# hand-written comment\nconnection:\n  phases: 3\n",
+  "revision": "FEC6C8BBF80942D949B738834C34CCF61D2070B732215B9ED6306E1C18F0BFE8",
+  "problem": null,
+  "issues": []
+}

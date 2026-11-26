@@ -2,6 +2,16 @@
 
 All notable changes to this add-on. Newest version first; format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.13.5
+
+### Fixed
+
+- A plugged car that sleeps through the night keeps its trip goal: the trip, like the reserve, plans with a SoC estimate too old only for its age, up to `control.ev.floor_soc_max_age`. On 2026-11-26 the car's last report at 18:37 passed `soc_max_age` at 00:37, the night stayed empty and the trip charged at 07:00 in the morning peak. The weekly full charge and the PV cap still wait for a fresh estimate.
+
+### Added
+
+- Configuration file page (`#/config`): the whole `switchboard.yaml` as text, checked by the runtime parser with a jump to the line of each issue, saved byte for byte (comments, `ev:` and `control.ev` kept) with a backup and a hot reload. It edits only an existing, readable file; the first file still comes from the wizard.
+
 ## 0.13.4
 
 ### Added

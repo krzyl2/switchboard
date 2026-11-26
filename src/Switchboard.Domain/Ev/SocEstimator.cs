@@ -68,7 +68,7 @@ public sealed record SocEstimate(double? Percent, SocEstimateGap? Gap, DateTimeO
 {
     public bool Available => Percent is not null;
 
-    /// <summary>The value the floor may plan with: the estimate, or the aged value when only its age is past <c>soc_max_age</c> (2026-11-06).</summary>
+    /// <summary>The value the floor and the trip may plan with: the estimate, or the aged value when only its age is past <c>soc_max_age</c> (2026-11-06, the trip 2026-11-26).</summary>
     public double? FloorPercent => Percent ?? AgedPercent;
 }
 
@@ -91,7 +91,7 @@ public sealed record SocStep(SocEstimatorState State, SocEstimate Estimate, SocA
 /// estimator. The only reading ignored for its time is one reported <i>before</i> the last accepted report (delivered out of order).</item>
 /// <item>The estimate is dropped, never held, once the last report is older than <c>soc_max_age</c> or the energy drawn plus what closed gaps can have hidden
 /// exceeds <c>drift_limit_kwh</c>. Only the age has
-/// a second, longer limit for the floor: up to <c>floor_soc_max_age</c> the value is kept beside the gap as <see cref="SocEstimate.AgedPercent"/>.</item>
+/// a second, longer limit for the floor and the trip: up to <c>floor_soc_max_age</c> the value is kept beside the gap as <see cref="SocEstimate.AgedPercent"/>.</item>
 /// </list>
 /// Pure; the caller keeps the state.
 /// </summary>

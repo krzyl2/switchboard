@@ -22,6 +22,12 @@ import {
   DiscoveryUnavailable,
   cancelActiveTest,
   fetchActiveTestPreconditions,
+  fetchFile,
+  issueLine,
+  parseFileCheck,
+  parseFileView,
+  saveFile,
+  validateFile,
   parseActiveTest,
   parseActiveTestPreconditions,
   startActiveTest,
@@ -32,6 +38,8 @@ import activeTestSample from './setup-active-test.sample.json';
 import discoverySample from './setup-discovery.sample.json';
 import draftSample from './setup-draft.sample.json';
 import evidenceSample from './setup-evidence.sample.json';
+import fileCheckSample from './setup-file-check.sample.json';
+import fileSample from './setup-file.sample.json';
 import readoutsSample from './setup-readouts.sample.json';
 import refusalSample from './setup-refusal.sample.json';
 import savedSample from './setup-saved.sample.json';
@@ -235,6 +243,45 @@ describe('saving (UI-06, SAFE-06)', () => {
 
   it('refuses a 409 that is not a revision conflict', () => {
     expect(() => parseRefusal({ code: 'other', issues: [], currentRevision: null }, 409)).toThrow();
+  });
+});
+
+describe('file editor (the whole file as text)', () => {
+  it('reads the file as text, byte for byte, with its revision', async () => {
+    fetchMock.mockReturnValueOnce(respond(copy(fileSample)));
+    const view = await fetchFile(new AbortController().signal);
+
+    expect(view).toMatchObject({ exists: true, text: fileSample.text, revision: fileSample.revision, problem: null, issues: [] });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('api/setup/file');
+    expect(parseFileView(copy(fileSample, (p) => Object.assign(p, { exists: false, text: null, revision: null }))).text).toBeNull();
+    expect(() => parseFileView(copy(fileSample, (p) => delete p.revision))).toThrow();
+  });
+
+  it('reads a check with the line and column each parser issue points at', () => {
+    const check = parseFileCheck(copy(fileCheckSample));
+
+    expect(check.valid).toBe(false);
+    expect(issueLine(check.issues[0]!)).toEqual({ line: 204, column: 22 });
+    expect(issueLine({ ...check.issues[0]!, args: { issue: 'x' } })).toBeNull();
+    expect(issueLine({ ...check.issues[0]!, args: { line: '0' } })).toBeNull();
+  });
+
+  it('sends the text unchanged and reads saved, refused and conflict answers', async () => {
+    const text = 'schema_version: 1\r\n# keep me\n';
+    fetchMock.mockReturnValueOnce(respond(copy(fileCheckSample)));
+    await validateFile(text);
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ text });
+
+    fetchMock.mockReturnValueOnce(respond(copy(savedSample)));
+    expect((await saveFile(text, 'REV')).kind).toBe('saved');
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('api/setup/file/save');
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ text, baseRevision: 'REV' });
+
+    fetchMock.mockReturnValueOnce(respond({ code: 'invalid', issues: copy(fileCheckSample).issues, currentRevision: null }, 422));
+    expect(await saveFile(text, 'REV')).toMatchObject({ kind: 'refused', issues: [{ documentPath: 'devices[0].rated_current_a' }] });
+
+    fetchMock.mockReturnValueOnce(respond({ code: 'revision_conflict', issues: [], currentRevision: 'NEW' }, 409));
+    expect(await saveFile(text, 'OLD')).toEqual({ kind: 'conflict', currentRevision: 'NEW', issues: [] });
   });
 });
 

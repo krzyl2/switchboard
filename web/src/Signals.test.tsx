@@ -440,6 +440,6 @@ describe('navigation', () => {
 
     const links = within(screen.getByRole('navigation')).getAllByRole('link');
     // The mockup's screens in its order (the day plan is 06), then diagnostics.
-    expect(links.map((a) => a.getAttribute('href'))).toEqual(['#/', '#/flows', '#/setup', '#/devices', '#/guard', '#/plan', '#/log', '#/signals', '#/status']);
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['#/', '#/flows', '#/setup', '#/devices', '#/guard', '#/plan', '#/log', '#/signals', '#/config', '#/status']);
   });
 });

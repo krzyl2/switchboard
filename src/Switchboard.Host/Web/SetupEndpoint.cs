@@ -114,6 +114,21 @@ public sealed record SaveResponse(string Revision, string? Backup, bool Reloaded
 
 public sealed record SetupRefusalDto(string Code, IReadOnlyList<SetupIssueDto> Issues, string? CurrentRevision);
 
+/// <summary>GET api/setup/file: the configuration file as text, byte for byte; issues carry line and column in args when the document holds them.</summary>
+/// <param name="Text">Null when there is no file or it cannot be read as UTF-8 text (see <paramref name="Problem"/>).</param>
+public sealed record FileResponse(bool Exists, string? Text, string? Revision, string? Problem, IReadOnlyList<SetupIssueDto> Issues);
+
+/// <summary>POST api/setup/file/validate and POST api/setup/file/save.</summary>
+public sealed record FileRequest
+{
+    public string? Text { get; init; }
+
+    public string? BaseRevision { get; init; }
+}
+
+/// <summary>POST api/setup/file/validate: the runtime parser's verdict on the text; nothing is written.</summary>
+public sealed record FileCheckResponse(bool Valid, IReadOnlyList<SetupIssueDto> Issues);
+
 /// <summary>GET api/setup/templates (UI-02).</summary>
 /// <param name="PrefillVoltageV">The starting value of the connection's voltage, confirmed by the user.</param>
 public sealed record TemplatesResponse(IReadOnlyList<TemplateDto> Templates, double PrefillVoltageV);
@@ -340,15 +355,51 @@ internal static class SetupEndpoint
                 return JsonRequired("{\"draft\": {...}, \"baseRevision\": \"...\"}");
             }
 
-            return await setup.SaveAsync(draft, body.BaseRevision, cancellationToken).ConfigureAwait(false) switch
+            return Saved(
+                await setup.SaveAsync(draft, body.BaseRevision, cancellationToken).ConfigureAwait(false),
+                "The configuration file changed since the wizard loaded it; reload the wizard (your changes are not saved).");
+        });
+
+        // The expert editor: the whole file as text, checked by the runtime parser and saved byte for byte (comments and every section kept).
+        endpoints.MapGet("/setup/file", ([FromServices] SetupService setup) =>
+        {
+            var view = setup.LoadFile();
+            return Json(new FileResponse(view.Exists, view.Text, view.Revision, view.Problem, [.. view.Issues.Select(Issue)]));
+        });
+
+        endpoints.MapPost("/setup/file/validate", async (HttpRequest request, [FromServices] SetupService setup, CancellationToken cancellationToken) =>
+        {
+            var read = await request.ReadBodyAsync(cancellationToken).ConfigureAwait(false);
+            if (read.TooLarge)
             {
-                SaveResult.Saved saved => Json(new SaveResponse(saved.Revision, saved.Backup, saved.Reloaded, saved.LoadedStatus is { } status ? ApiText.Snake(status) : null)),
-                SaveResult.Conflict conflict => Json(
-                    new SetupRefusalDto(SetupIssueCodes.RevisionConflict, [Issue(SetupIssue.Error(SetupIssueCodes.RevisionConflict, null, "The configuration file changed since the wizard loaded it; reload the wizard (your changes are not saved)."))], conflict.CurrentRevision),
-                    StatusCodes.Status409Conflict),
-                SaveResult.Refused refused => Json(new SetupRefusalDto("invalid", [.. refused.Issues.Select(Issue)], null), StatusCodes.Status422UnprocessableEntity),
-                _ => TypedResults.StatusCode(StatusCodes.Status500InternalServerError),
-            };
+                return ApiResults.TooLarge(read.Limit);
+            }
+
+            if (read.As<FileRequest>(Strict) is not { Text: { } text })
+            {
+                return JsonRequired("{\"text\": \"...\"}");
+            }
+
+            var issues = setup.CheckText(text).Issues;
+            return Json(new FileCheckResponse(issues.All(i => i.Severity != IssueSeverity.Error), [.. issues.Select(Issue)]));
+        });
+
+        endpoints.MapPost("/setup/file/save", async (HttpRequest request, [FromServices] SetupService setup, CancellationToken cancellationToken) =>
+        {
+            var read = await request.ReadBodyAsync(cancellationToken).ConfigureAwait(false);
+            if (read.TooLarge)
+            {
+                return ApiResults.TooLarge(read.Limit);
+            }
+
+            if (read.As<FileRequest>(Strict) is not { Text: { } text } body)
+            {
+                return JsonRequired("{\"text\": \"...\", \"baseRevision\": \"...\"}");
+            }
+
+            return Saved(
+                await setup.SaveTextAsync(text, body.BaseRevision, cancellationToken).ConfigureAwait(false),
+                "The configuration file changed since the editor loaded it; reload it (your changes are not saved).");
         });
 
         endpoints.MapGet("/setup/templates", ([FromServices] SetupService setup) => Json(Templates(setup.Defaults, setup.CurrentControl())));
@@ -594,6 +645,17 @@ internal static class SetupEndpoint
 
     private static string Snake<TEnum>(TEnum value)
         where TEnum : struct, Enum => ApiText.Snake(value);
+
+    /// <summary>A save's answer: 200 saved, 409 the file moved on (nothing written), 422 refused with the issues.</summary>
+    private static IResult Saved(SaveResult result, string conflictMessage) => result switch
+    {
+        SaveResult.Saved saved => Json(new SaveResponse(saved.Revision, saved.Backup, saved.Reloaded, saved.LoadedStatus is { } status ? ApiText.Snake(status) : null)),
+        SaveResult.Conflict conflict => Json(
+            new SetupRefusalDto(SetupIssueCodes.RevisionConflict, [Issue(SetupIssue.Error(SetupIssueCodes.RevisionConflict, null, conflictMessage))], conflict.CurrentRevision),
+            StatusCodes.Status409Conflict),
+        SaveResult.Refused refused => Json(new SetupRefusalDto("invalid", [.. refused.Issues.Select(Issue)], null), StatusCodes.Status422UnprocessableEntity),
+        _ => TypedResults.StatusCode(StatusCodes.Status500InternalServerError),
+    };
 
     private static IResult JsonRequired(string shape) =>
         ApiResults.Problem(StatusCodes.Status400BadRequest, $"Send Content-Type: application/json with the body {shape}.");

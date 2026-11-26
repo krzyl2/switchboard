@@ -70,7 +70,7 @@ ev:
 #       pair_tolerance: 60s      # a SoC and a range this close in time count as one report
 #     max_trip_km: 500           # a longer trip is a typo and is ignored
 #     soc_max_age: 6h            # beyond this the SoC estimate is not trusted
-#     floor_soc_max_age: 12h     # the reserve alone may plan with an estimate this old (a sleeping car reports every few hours)
+#     floor_soc_max_age: 12h     # the reserve and the trip may plan with an estimate this old (a sleeping car reports every few hours)
 #     drift_limit_kwh: 1.5       # energy into the car unseen by the SoC before the estimate is dropped
 #     target_change_threshold: 3 # a frozen trip target is recomputed only when it moves by more than this many points
 #     charge_now:

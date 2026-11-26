@@ -1,0 +1,13 @@
+{
+  "valid": false,
+  "issues": [
+    {
+      "code": "document_invalid",
+      "severity": "error",
+      "field": null,
+      "documentPath": "devices[0].rated_current_a",
+      "message": "Example error from the runtime parser.",
+      "args": { "issue": "invalid_number", "line": "204", "column": "22" }
+    }
+  ]
+}

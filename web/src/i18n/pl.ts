@@ -1,3 +1,4 @@
+import { configFile } from './configFile';
 import { control } from './control';
 import { dashboard } from './dashboard';
 import { device } from './device';
@@ -566,4 +567,5 @@ export const pl: Messages = {
   ...control.pl,
   ...plan.pl,
   ...ev.pl,
+  ...configFile.pl,
 };

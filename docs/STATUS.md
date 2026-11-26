@@ -103,3 +103,12 @@ Maintainer's redesign after the 2026-11-05/06 night (3.3 kWh from the grid again
 ## EV consumption from the car's own figure (2026-11-17)
 
 Optional `ev.consumption` (`docs/EV.md` section 3 point 9, `DECISIONS.md` 2026-11-17): the car's consumption figure (kWh/km, kWh/100km, or L/100km with `kwh_per_litre`) is the learner's sample instead of SoC and range; the source is persisted in `ev.json` and shown on the EV card. Live: `sensor.byd_seal_5_dm_i_last_50km_equivalent_consumption`, `unit: L/100km`, `kwh_per_litre: 3.5` (the electricity-only BYD averages fall to a few kWh/100km after a petrol leg). .NET 4506, web green. Build needs SDK 10.0.402: the Windows update of 2026-11-10 emptied the system copy; a per-user one is in `%LOCALAPPDATA%\dotnet-sdk-10.0.402` (put it first on `PATH` with `DOTNET_ROOT`).
+
+## Configuration file editor (0.13.5, 2026-11-21)
+
+Page `#/config` ("Plik konfiguracji"): the whole `switchboard.yaml` as text, Check (runtime parser, issues with a jump to their line), Save (byte for byte, backup, hot reload, 409 when the file moved on), only for an existing readable file (`DECISIONS.md` 2026-11-21). Replaces the code-server terminal route for hand edits of the live file once released; a wizard save still drops `control.ev` and overrides, the editor does not.
+Verified 2026-11-21: .NET 4516, web 1545, build 0 warnings, `check:offline` OK; viewed in a browser against a local dev-replay host (scratch copy of the example): check, jump to line, refused and accepted save (one-line diff, comments kept, backup equals the original, hot reload), 400 px and dark theme, typing across mode polls.
+
+## The trip plans on an aged SoC (0.13.5, 2026-11-26)
+
+A trip goal, like the floor, plans with a SoC estimate too old only for its age, up to `control.ev.floor_soc_max_age` (`DECISIONS.md` 2026-11-26): live, a car asleep and plugged since 18:37 lost its 14:00 trip goal at 00:37, the night stayed empty and the trip charged in the morning peak. Weekly full and cap still wait for a fresh estimate. Live since 2026-11-26: `control.ev.floor_soc_max_age: 24h` (12 h left about an hour of margin that night). .NET 4517, build 0 warnings.

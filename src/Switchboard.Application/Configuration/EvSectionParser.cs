@@ -178,7 +178,7 @@ internal static partial class EvSectionParser
 
         if (p.FloorSocMaxAge > TimeSpan.Zero && p.FloorSocMaxAge < p.SocMaxAge)
         {
-            Invalid("floor_soc_max_age", "ev.floor_soc_max_age may not be below ev.soc_max_age: it only relaxes the age for the floor.");
+            Invalid("floor_soc_max_age", "ev.floor_soc_max_age may not be below ev.soc_max_age: it only relaxes the age for the floor and the trip.");
         }
 
         if (p.WeeklyFull.TargetPercent > 0 && p.WeeklyFull.TargetPercent < p.CapPercent)

@@ -71,7 +71,7 @@ public sealed record EvComposerInput
     /// <summary>The SoC estimate; null when there is none (stale, drifted, no reading): no goals, never the last value.</summary>
     public required double? SocPercent { get; init; }
 
-    /// <summary>The estimate the floor alone may plan with (<see cref="SocEstimate.FloorPercent"/>): while <see cref="SocPercent"/> is null only for its age, the floor is the one goal offered.</summary>
+    /// <summary>The estimate the floor and the trip may plan with (<see cref="SocEstimate.FloorPercent"/>): while <see cref="SocPercent"/> is null only for its age, they are the goals offered.</summary>
     public double? FloorSocPercent { get; init; }
 
     /// <summary>The consumption to plan with: learned, else the fallback.</summary>
@@ -174,7 +174,8 @@ public static class EvComposer
         // A "don't charge now" is PV only for its time (2026-11-06): surplus may still charge, the grid may not.
         var pvOnly = input.Mode == EvMode.PvOnly || input.Hold;
 
-        // Only the age of the estimate keeps the floor from planning (2026-11-06): it may use the older value, and it is then the one goal offered.
+        // Only the age of the estimate keeps the floor (2026-11-06) and the trip (2026-11-26) from planning: they may use the older value; the weekly full
+        // charge and the cap wait for a fresh one.
         var aged = input.SocPercent is null && !pvOnly && input.FloorSocPercent is not null;
         if ((aged ? input.FloorSocPercent : input.SocPercent) is not { } rawSoc || !double.IsFinite(rawSoc) || input.CapacityKwh <= 0 || !double.IsFinite(input.CapacityKwh))
         {
@@ -200,9 +201,9 @@ public static class EvComposer
         if (aged)
         {
             notes.Add(EvAssessmentCode.SocStale);
-            candidates.Add(new Candidate(EvGoalKind.Floor, p.FloorPercent, floorBy, true, cheapSources, false, TimeSpan.Zero, false, null));
         }
-        else if (pvOnly)
+
+        if (pvOnly)
         {
             candidates.Add(CapCandidate(p, midnight));
         }
@@ -220,13 +221,13 @@ public static class EvComposer
                     EvGoalKind.Trip, frozen.Target.Percent, trip.Start, true, cheapSources, true, p.ReadyMargin, p.Spread, key));
             }
 
-            if (fullRequested || WeeklyFullWanted(input))
+            if (!aged && (fullRequested || WeeklyFullWanted(input)))
             {
                 candidates.Add(new Candidate(EvGoalKind.WeeklyFull, fullTarget, midnight, false, cheapSources, false, TimeSpan.Zero, p.Spread, null));
             }
 
             // The cap is omitted when a trip or weekly goal asks for at least as much (EV.md B2): a soft PV-only goal must not own energy a hard goal is due.
-            if (!candidates.Any(c => c.Kind is EvGoalKind.Trip or EvGoalKind.WeeklyFull && c.TargetPercent >= p.CapPercent))
+            if (!aged && !candidates.Any(c => c.Kind is EvGoalKind.Trip or EvGoalKind.WeeklyFull && c.TargetPercent >= p.CapPercent))
             {
                 candidates.Add(CapCandidate(p, midnight));
             }

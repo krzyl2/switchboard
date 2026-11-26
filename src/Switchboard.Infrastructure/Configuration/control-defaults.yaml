@@ -273,8 +273,8 @@ ev:
   max_trip_km: 500
   # Beyond this the SoC estimate is not trusted and the goals are inactive.
   soc_max_age: 6h
-  # The floor alone may plan with an estimate up to this old (only the age is relaxed): the car reports every few hours while it sleeps.
-  # Maintainer, 2026-11-06.
+  # The floor and the trip may plan with an estimate up to this old (only the age is relaxed): the car reports every few hours while it sleeps.
+  # Maintainer, 2026-11-06 (the trip 2026-11-26).
   floor_soc_max_age: 12h
   # Energy that may flow into the car unseen by the SoC (air conditioning) before the estimate is dropped.
   drift_limit_kwh: 1.5

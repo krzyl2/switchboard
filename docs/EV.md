@@ -158,7 +158,7 @@ Order: S0 -> S1 -> (S2 || S3) -> S5 -> (S6 || S7) -> S8. About 10 to 13 agent-da
 
 | Condition | Reaction | Visible as |
 |---|---|---|
-| SoC stale or unavailable (`max_age` from `last_reported`, estimate beyond `ev.soc_max_age` or the drift limit) | goals inactive (never the last value), no new plan, warning "trip goal at risk", entries expire and the car returns to v2; a charger-data gap closes when fresh data returns, its worst case (highest power × time) counted against the drift limit (2026-11-10); charge-now plans from a lower bound | `ev_soc_stale`, `goalsInactive input_stale` |
+| SoC stale or unavailable (`max_age` from `last_reported`, estimate beyond `ev.soc_max_age` or the drift limit) | goals inactive (never the last value; past `soc_max_age` only for its age the floor and the trip go on up to `floor_soc_max_age`), no new plan, warning "trip goal at risk", entries expire and the car returns to v2; a charger-data gap closes when fresh data returns, its worst case (highest power × time) counted against the drift limit (2026-11-10); charge-now plans from a lower bound | `ev_soc_stale`, `goalsInactive input_stale` |
 | Range stale, 0 or unknown | last smoothed kWh/km or the fallback, sample rejected | `ev_range_unusable` |
 | Calendar unavailable | keep the last parsed next trip until its start, no new trips, floor holds | `ev_calendar_unavailable` |
 | Calendar entity not updated for long | `max_age` large (for example 24 h) and based on availability; verify live | note |
@@ -238,7 +238,7 @@ Maintainer's model (`DECISIONS.md` 2026-11-06): the car as cheap as possible; a 
 
 - `control.ev.floor` is the reserve R, due at the next local `control.ev.floor_by` (default `"15:00"`, never 00:00), hard, PV and the cheapest zone, no escalation. The planner places the window's forecast PV first and the rest in the earliest cheap hours: sunny forecast, empty night; dull forecast, the night charges to R. Beside a trip ready before `floor_by` the floor is due at the ready moment and escalates (2026-11-02 rule kept). Maintainer: 50.
 - Trip target `clamp(floor + trip SoC + control.ev.trip_margin, 100)`; `floor_after` and `reserve` are removed (`unknown_key`). Maintainer: margin 10.
-- `control.ev.floor_soc_max_age` (default 12h, at least `soc_max_age`): past `soc_max_age` only for its age, the estimate still feeds the floor (`SocEstimate.AgedPercent`); the floor is then the only goal, with the note `ev_soc_stale`.
+- `control.ev.floor_soc_max_age` (default 12h, at least `soc_max_age`): past `soc_max_age` only for its age, the estimate still feeds the floor and, since 2026-11-26, the trip (`SocEstimate.AgedPercent`); they are then the only goals, with the note `ev_soc_stale`.
 - The weekly full charge counts on any day: the first time in a local week the estimate reaches the weekly target, `LastFullAt` is recorded.
 - Charge now (manual goal on the EV device): any zone (`SourceSet.Any`), `GoalRequest.Asap` (earliest slots, whatever they cost), no power bands; default target 100 %, 12 h. Still needs `planner.dispatch: full`.
 - Hold ("don't charge now"): `POST api/ev/hold` (`{}` or `{"durationMinutes":n}`), `DELETE api/ev/hold`, `manual.hold { active, until }` in `GET api/ev`, `holdDurationS` in parameters, refusal `no_hold`. The module offers what PV only offers (cap on surplus, no grid) until `control.ev.hold.duration` (default 3h, at most 7 days), an explicit unplug or a cancel; any planner mode. Persisted in `ev.json` (`hold`, optional, no schema bump). Hold and charge now end each other.

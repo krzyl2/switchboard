@@ -48,7 +48,7 @@ public sealed record EvDefinition(
 /// <param name="Learn">How consumption is learned from SoC and range pairs.</param>
 /// <param name="MaxTripKm">A trip longer than this is a typo and is ignored.</param>
 /// <param name="SocMaxAge">Beyond this the SoC estimate is not trusted and the goals are inactive.</param>
-/// <param name="FloorSocMaxAge">The floor alone may plan with an estimate up to this old once it is too old for <paramref name="SocMaxAge"/> (only the age is relaxed).</param>
+/// <param name="FloorSocMaxAge">The floor and the trip may plan with an estimate up to this old once it is too old for <paramref name="SocMaxAge"/> (only the age is relaxed).</param>
 /// <param name="DriftLimitKwh">Energy that may flow into the car, unseen by the SoC, before the estimate is dropped.</param>
 /// <param name="TargetChangeThresholdPoints">A frozen trip target is recomputed only when it moves by more than this many points.</param>
 /// <param name="ChargeNow">The manual "charge now" action.</param>

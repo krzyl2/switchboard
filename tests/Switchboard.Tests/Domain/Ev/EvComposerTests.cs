@@ -260,20 +260,29 @@ public sealed class EvComposerTests
     }
 
     [Fact]
-    public void An_estimate_too_old_only_for_its_age_still_plans_the_floor_and_nothing_else()
+    public void An_estimate_too_old_only_for_its_age_still_plans_the_floor_and_the_trip_and_nothing_else()
     {
-        // Why: 2026-11-06. The car reports every few hours while it sleeps, so at night the 6 h limit left no reserve goal and nothing charged. The floor may use
-        // the aged value (a few kWh at the cheap price if it is wrong); a trip, the weekly charge and the cap never plan on it, and pv_only stays the cap's alone.
+        // Why: 2026-11-06 and 2026-11-26. The car reports when its SoC changes, so a plugged car asleep for the night passes soc_max_age: with the estimate gone
+        // the reserve (11-06) and then the trip (live 11-26: 50 % at 18:37, a 14:00 trip, nothing all night, the morning peak at 07:00) had no goal. Both may
+        // use the aged value; the weekly charge and the cap wait for a fresh one (here the cap at 90 % would be offered above the trip's 85 %), and pv_only
+        // stays the cap's alone.
         var c = EvComposer.Compose(Input(Friday, null, new Trip("t", Local(2026, 10, 31, 6), 45)) with { FloorSocPercent = 10 });
 
-        var goal = Assert.Single(c.Goals);
-        Assert.Equal(EvGoalKind.Floor, goal.Kind);
-        Assert.Equal(15 / 100.0 * 18 * 1.10, goal.Request.RemainingKwh, 9);
-        Assert.Equal(Local(2026, 10, 30, 15), goal.Request.Deadline);
-        Assert.False(goal.Request.Escalate);
-        Assert.Equal(EvAssessmentCode.CheapZone, c.Code);
+        Assert.Equal(new[] { EvGoalKind.Floor, EvGoalKind.Trip }, c.Goals.Select(g => g.Kind));
+        var floor = c.Goals[0].Request;
+        Assert.Equal(15 / 100.0 * 18 * 1.10, floor.RemainingKwh, 9);
+        Assert.Equal(Local(2026, 10, 30, 15), floor.Deadline);
+        Assert.False(floor.Escalate);
+        var trip = c.Goals[1].Request;
+        Assert.Equal((85 - 25) / 100.0 * 18 * 1.10, trip.RemainingKwh, 9);
+        Assert.Equal(Local(2026, 10, 31, 6), trip.Deadline);
+        Assert.True(trip.Hard);
+        Assert.True(trip.Escalate);
+        Assert.Equal(EvAssessmentCode.TripDeadline, c.Code);
         Assert.Contains(EvAssessmentCode.SocStale, c.Notes);
         Assert.False(c.WeeklyFullReached);
+
+        Assert.Equal(EvGoalKind.Floor, Assert.Single(EvComposer.Compose(Input(Saturday, null) with { FloorSocPercent = 10 }).Goals).Kind);
 
         var pvOnly = EvComposer.Compose(Input(Friday, null, mode: EvMode.PvOnly) with { FloorSocPercent = 10 });
         Assert.Empty(pvOnly.Goals);

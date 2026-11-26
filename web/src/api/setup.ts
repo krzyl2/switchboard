@@ -855,6 +855,59 @@ export async function saveDraft(draft: SetupDraft, baseRevision: string | null, 
   throw new Error(`Save failed with HTTP ${response.status}.`);
 }
 
+// ---------------------------------------------------------------------------------------------
+// The expert editor: the whole file as text, checked by the runtime parser and saved byte for byte.
+
+/** GET api/setup/file. text is null when there is no file or it cannot be read as UTF-8 text (problem says why). */
+export interface FileView {
+  exists: boolean;
+  text: string | null;
+  revision: string | null;
+  problem: string | null;
+  issues: SetupIssue[];
+}
+
+export function parseFileView(raw: unknown): FileView {
+  const r = object(raw, 'payload');
+  return {
+    exists: bool(field(r, 'exists', 'payload'), 'exists'),
+    text: optText(r, 'text', 'payload'),
+    revision: optText(r, 'revision', 'payload'),
+    problem: optText(r, 'problem', 'payload'),
+    issues: list(field(r, 'issues', 'payload'), 'issues', parseIssue),
+  };
+}
+
+export function parseFileCheck(raw: unknown): { valid: boolean; issues: SetupIssue[] } {
+  const r = object(raw, 'payload');
+  return { valid: bool(field(r, 'valid', 'payload'), 'valid'), issues: list(field(r, 'issues', 'payload'), 'issues', parseIssue) };
+}
+
+/** The line and column a parser issue points at (args.line, args.column), or null when the document holds none. */
+export function issueLine(issue: SetupIssue): { line: number; column: number } | null {
+  const line = Number(issue.args['line']);
+  if (!Number.isInteger(line) || line < 1) return null;
+  const column = Number(issue.args['column']);
+  return { line, column: Number.isInteger(column) && column >= 1 ? column : 1 };
+}
+
+export async function fetchFile(signal: AbortSignal): Promise<FileView> {
+  return parseFileView(await getJson('api/setup/file', signal, 'File'));
+}
+
+export async function validateFile(text: string, signal?: AbortSignal): Promise<{ valid: boolean; issues: SetupIssue[] }> {
+  const response = await postJson('api/setup/file/validate', { text }, signal);
+  if (!response.ok) throw new Error(`Validation failed with HTTP ${response.status}.`);
+  return parseFileCheck(await response.json());
+}
+
+export async function saveFile(text: string, baseRevision: string | null, signal?: AbortSignal): Promise<SaveOutcome> {
+  const response = await postJson('api/setup/file/save', { text, baseRevision }, signal);
+  if (response.ok) return parseSaved(await response.json());
+  if (response.status === 409 || response.status === 422) return parseRefusal(await response.json(), response.status);
+  throw new Error(`Save failed with HTTP ${response.status}.`);
+}
+
 export type SelfTestTarget = { device: { index: number } } | { testLoad: { stateEntity: string; phase: PhaseName; ratedPowerW: number } };
 
 export type SelfTestStart =

@@ -23,7 +23,8 @@ namespace Switchboard.Tests.Application.Ev;
 /// in the add-on, minus the guard: a real signal store feeds the EV inputs, the engine computes beside the control loop, and the goal source answers what the
 /// guard's step would see. Index (row of the table: test):
 /// <list type="number">
-/// <item>SoC stale or unavailable: <see cref="Row01_soc_stale_goals_are_inactive_never_the_last_value"/>, <see cref="Row01_without_charger_data_a_plugged_car_loses_the_estimate_at_once"/>,
+/// <item>SoC stale or unavailable: <see cref="Row01_soc_stale_goals_are_inactive_never_the_last_value"/>, <see cref="Row01_a_plugged_car_asleep_for_the_night_keeps_its_trip_goal_on_the_aged_estimate"/>,
+/// <see cref="Row01_without_charger_data_a_plugged_car_loses_the_estimate_at_once"/>,
 /// <see cref="Row01_a_power_picture_gap_while_the_charger_reports_off_keeps_the_estimate"/>, <see cref="Row01_a_gap_whose_start_or_end_finds_the_charger_on_is_a_gap"/>,
 /// <see cref="Row01_a_meter_outage_that_ends_while_the_car_sleeps_gives_the_goals_back"/></item>
 /// <item>Range stale, 0 or unknown: <see cref="Row02_range_zero_uses_the_fallback_and_rejects_the_sample"/>, <see cref="Row02_a_usable_pair_is_learned_and_saved"/></item>
@@ -57,8 +58,8 @@ public sealed class EvGoalSourceFailureTableTests
     public void Row01_soc_stale_goals_are_inactive_never_the_last_value()
     {
         // Why: B10. The estimate between readings is allowed only while the car's last report is younger than ev.soc_max_age; past it a trip, the weekly charge
-        // or the cap stated from the old value would plan energy for a battery nobody has seen for hours. Only the floor may go on with the aged value up to
-        // ev.floor_soc_max_age (2026-11-06: the car reports every few hours while it sleeps, and a night without the reserve goal charged nothing); past that
+        // or the cap stated from the old value would plan energy for a battery nobody has seen for hours. Only the floor (2026-11-06) and a trip (2026-11-26) may go
+        // on with the aged value up to ev.floor_soc_max_age (the car reports when its SoC changes, and a night without the goal charged nothing); past that
         // the goal is inactive too.
         var rig = new EvRig();
         rig.PlugInCar(40);
@@ -91,6 +92,43 @@ public sealed class EvGoalSourceFailureTableTests
         Assert.Empty(offer.Requests);
         var inactive = Assert.Single(offer.Inactive);
         Assert.Equal((GoalInactiveReason.InputStale, GoalInputKind.Soc, GoalOrigin.Module), (inactive.Reason, inactive.Input, inactive.Origin));
+        Assert.Equal(EvAssessmentCode.SocStale, rig.Keeper.Current.Snapshot!.Composition.Code);
+    }
+
+    [Fact]
+    public void Row01_a_plugged_car_asleep_for_the_night_keeps_its_trip_goal_on_the_aged_estimate()
+    {
+        // Why: live 2026-11-25/26. The car stayed plugged at 50 % with a 14:00 trip and reported nothing after 18:37 (it reports when its SoC changes); at 00:37
+        // the estimate passed soc_max_age, the trip goal vanished and the cheap night went unused, so at 07:00 the trip went urgent in the morning peak. The trip
+        // plans on the aged value like the floor, up to ev.floor_soc_max_age; past that it is inactive too.
+        var rig = new EvRig();
+        rig.PlugInCar(50);
+        var departure = rig.Trip(TimeSpan.FromHours(19.5), 18);
+        rig.PushCalendar(departure);
+        Assert.Contains(rig.TickAndOffer().Requests, r => r.Hard && r.Deadline == departure.Start);
+
+        var ev = rig.Configuration.Control.Ev;
+        void TickFor(TimeSpan span)
+        {
+            for (var i = 0; i < (int)span.TotalMinutes; i++)
+            {
+                rig.Advance(TimeSpan.FromMinutes(1));
+                rig.PushPlugged("Wait for car");
+                rig.Tick();
+            }
+        }
+
+        TickFor(ev.SocMaxAge + TimeSpan.FromMinutes(1));
+        var aged = rig.TickAndOffer();
+
+        Assert.Contains(aged.Requests, r => r.Hard && r.Escalate && r.Deadline == departure.Start);
+        Assert.Contains(EvAssessmentCode.SocStale, rig.Keeper.Current.Snapshot!.Composition.Notes);
+        Assert.Equal(EvAssessmentCode.TripDeadline, rig.Keeper.Current.Snapshot!.Composition.Code);
+
+        TickFor(ev.FloorSocMaxAge - ev.SocMaxAge);
+        var offer = rig.TickAndOffer();
+
+        Assert.Empty(offer.Requests);
         Assert.Equal(EvAssessmentCode.SocStale, rig.Keeper.Current.Snapshot!.Composition.Code);
     }
 

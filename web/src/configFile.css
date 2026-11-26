@@ -1,0 +1,48 @@
+/* The expert editor of the whole configuration file (#/config). */
+
+.config-file {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.config-file-text {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 60vh;
+  resize: vertical;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+  color: var(--fg);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.config-file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.config-file-notice .sub {
+  margin-top: 2px;
+}
+
+.config-file-issues {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.config-file-issues .mono {
+  font-size: 0.85rem;
+}

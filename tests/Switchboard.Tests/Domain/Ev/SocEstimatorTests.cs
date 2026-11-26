@@ -389,10 +389,11 @@ public sealed class SocEstimatorTests
     }
 
     [Fact]
-    public void Past_soc_max_age_only_the_floor_keeps_the_value_and_only_up_to_floor_soc_max_age()
+    public void Past_soc_max_age_the_value_is_kept_aged_and_only_up_to_floor_soc_max_age()
     {
-        // Why: 2026-11-06. The car reports every few hours while it sleeps; with the estimate gone at 6 h the night had no reserve goal and charged nothing.
-        // The floor (a few kWh at the cheap price if wrong) may plan with the aged value; the estimate itself stays gone, so a trip never plans on it.
+        // Why: 2026-11-06 and 2026-11-26. The car reports when its SoC changes, so it is silent while it sleeps; with the estimate gone at 6 h the night had no
+        // reserve or trip goal and charged nothing. The floor and the trip may plan with the aged value; the estimate itself stays gone (the weekly charge and
+        // the cap wait for a fresh one).
         var aged = Step(Anchored(), T0 + Defaults.SocMaxAge + TimeSpan.FromMinutes(1));
         Assert.Null(aged.Estimate.Percent);
         Assert.Equal(SocEstimateGap.TooOld, aged.Estimate.Gap);
