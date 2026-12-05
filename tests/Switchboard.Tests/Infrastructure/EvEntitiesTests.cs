@@ -23,6 +23,7 @@ public sealed class EvEntitiesTests : IAsyncDisposable
     private const string ModeTopic = "switchboard/ev_mode/set";
     private const string TargetTopic = "switchboard/ev_charge_now_target/set";
     private const string CommandTopic = "switchboard/ev_command/set";
+    private const string ChargeToTopic = "switchboard/ev_charge_to/set";
 
     private readonly Control _control = new();
     private readonly ObservableTimeProvider _time = new();
@@ -92,13 +93,13 @@ public sealed class EvEntitiesTests : IAsyncDisposable
     private static EvChargeNow Running => new(DateTimeOffset.UnixEpoch, 80, DateTimeOffset.UnixEpoch.AddHours(12));
 
     [Fact]
-    public async Task The_three_entities_are_announced_with_the_frozen_identity_and_their_command_topics_are_subscribed()
+    public async Task The_four_entities_are_announced_with_the_frozen_identity_and_their_command_topics_are_subscribed()
     {
         var session = await StartAsync();
 
         var configs = session.Where(o => o.Topic.EndsWith("/config", StringComparison.Ordinal) && o.Payload.Length > 0 && o.Topic.Contains("/ev_", StringComparison.Ordinal)).ToList();
         Assert.Equal(
-            ["homeassistant/number/switchboard/ev_charge_now_target/config", "homeassistant/select/switchboard/ev_command/config", "homeassistant/select/switchboard/ev_mode/config"],
+            ["homeassistant/number/switchboard/ev_charge_now_target/config", "homeassistant/number/switchboard/ev_charge_to/config", "homeassistant/select/switchboard/ev_command/config", "homeassistant/select/switchboard/ev_mode/config"],
             configs.Select(o => o.Topic).Order());
         Assert.All(configs, o => Assert.True(o.Retain));
         var select = JsonDocument.Parse(configs.Single(o => o.Topic.Contains("select/switchboard/ev_mode", StringComparison.Ordinal)).Payload).RootElement;
@@ -112,11 +113,41 @@ public sealed class EvEntitiesTests : IAsyncDisposable
         Assert.Equal(CommandTopic, command.GetProperty("command_topic").GetString());
         Assert.False(command.GetProperty("optimistic").GetBoolean());
         Assert.Equal(
-            new[] { ModeTopic, TargetTopic, CommandTopic }.Order(StringComparer.Ordinal),
+            new[] { ModeTopic, TargetTopic, CommandTopic, ChargeToTopic }.Order(StringComparer.Ordinal),
             session.Where(o => o.Kind == "subscribe" && o.Topic.Contains("/ev_", StringComparison.Ordinal)).Select(o => o.Topic).Order(StringComparer.Ordinal));
         Assert.Contains(session, o => o.Topic == "switchboard/ev_mode/state" && o.Payload == "auto");
         Assert.Contains(session, o => o.Topic == "switchboard/ev_command/state" && o.Payload == "auto");
         Assert.Contains(session, o => o.Topic == "switchboard/ev_charge_now_target/state" && o.Payload == "90");
+        var chargeTo = JsonDocument.Parse(configs.Single(o => o.Topic.Contains("number/switchboard/ev_charge_to", StringComparison.Ordinal)).Payload).RootElement;
+        Assert.Equal("switchboard_ev_charge_to", chargeTo.GetProperty("unique_id").GetString());
+        Assert.Equal(ChargeToTopic, chargeTo.GetProperty("command_topic").GetString());
+        Assert.Equal((1, 100, "box"), (chargeTo.GetProperty("min").GetInt32(), chargeTo.GetProperty("max").GetInt32(), chargeTo.GetProperty("mode").GetString()));
+        Assert.False(chargeTo.GetProperty("optimistic").GetBoolean());
+        Assert.False(chargeTo.GetProperty("retain").GetBoolean());
+        Assert.Contains(session, o => o.Topic == "switchboard/ev_charge_to/state" && o.Payload == "None");
+    }
+
+    [Fact]
+    public async Task Charge_to_starts_a_charge_now_to_its_value_in_one_command_and_shows_the_target_in_force()
+    {
+        // Why: 2026-12-05, a dashboard button per level ("80 %", "90 %", "Do pełna") must start the charge with one call: two commands (target, then charge_now)
+        // could arrive out of order, and the remembered target number goes back to the default at every restart. The number shows the charge-now in force.
+        _control.Manual = _control.Manual with { ChargeNow = Running };
+        var session = await StartAsync(enablingCommands: true);
+        Assert.Contains(session, o => o.Topic == "switchboard/ev_charge_to/state" && o.Payload == "80");
+
+        foreach (var payload in new[] { "0", "-5", "101", "NaN", "many", "", "charge_now" })
+        {
+            await _transport.DeliverAsync(ChargeToTopic, payload);
+        }
+
+        Assert.Empty(_control.Calls);
+
+        await _transport.DeliverAsync(ChargeToTopic, "85");
+        await _transport.DeliverAsync(ChargeToTopic, "100");
+
+        Assert.Equal(["start 85", "start 100"], _control.Calls);
+        Assert.DoesNotContain(_transport.Log, o => o.Topic == "switchboard/ev_charge_now_target/state" && o.Payload != "90");
     }
 
     [Fact]
@@ -217,6 +248,7 @@ public sealed class EvEntitiesTests : IAsyncDisposable
         await _transport.DeliverAsync(TargetTopic, "75");
         await _transport.UntilAsync(o => o.Topic == "switchboard/ev_charge_now_target/state" && o.Payload == "75");
         await _transport.DeliverAsync(CommandTopic, "charge_now");
+        await _transport.DeliverAsync(ChargeToTopic, "80");
         Assert.Empty(_control.Calls);
 
         await _transport.DeliverAsync(ModeTopic, "pv_only");
@@ -257,6 +289,7 @@ public sealed class EvEntitiesTests : IAsyncDisposable
         await _transport.DeliverAsync(CommandTopic, "charge_now", retained: true);
         await _transport.DeliverAsync(CommandTopic, "hold", retained: true);
         await _transport.DeliverAsync(TargetTopic, "50", retained: true);
+        await _transport.DeliverAsync(ChargeToTopic, "50", retained: true);
 
         Assert.Empty(_control.Calls);
     }
@@ -289,13 +322,13 @@ public sealed class EvEntitiesTests : IAsyncDisposable
     }
 
     [Fact]
-    public void The_topic_guard_lets_in_exactly_the_three_command_topics_and_only_with_an_ev_section()
+    public void The_topic_guard_lets_in_exactly_the_four_command_topics_and_only_with_an_ev_section()
     {
         var with = new MqttTopicGuard("homeassistant", "switchboard", null, () => true);
         var without = new MqttTopicGuard("homeassistant", "switchboard", null, () => false);
         var plain = new MqttTopicGuard("homeassistant", "switchboard");
 
-        Assert.All(new[] { ModeTopic, TargetTopic, CommandTopic }, topic =>
+        Assert.All(new[] { ModeTopic, TargetTopic, CommandTopic, ChargeToTopic }, topic =>
         {
             Assert.True(with.IsSubscriptionAllowed(topic), topic);
             Assert.False(without.IsSubscriptionAllowed(topic), topic);

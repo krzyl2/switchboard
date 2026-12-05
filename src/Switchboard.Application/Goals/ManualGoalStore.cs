@@ -48,14 +48,14 @@ public enum ManualGoalResult
     DeadlineBeyondHorizon,
 }
 
-/// <summary>What a module knows of the state of charge behind a device whose goal it owns: the estimate the module plans with, and whether the car is plugged in.</summary>
-/// <param name="Percent">The SoC the module's manual goal plans with (the EV module's charge-now value: the estimate, else a lower bound); null when the module has none: the goal is inactive.</param>
+/// <summary>What a module knows of the state of charge behind a device whose goal it owns: the value the module's manual goal plans with, and whether the car is plugged in.</summary>
+/// <param name="Percent">The SoC the module's manual goal plans with (the EV module's charge-now value: the car's own last report, 2026-12-05); null when the module has none: the goal is inactive.</param>
 /// <param name="Plugged">True when plugged, false when unplugged, null when unknown.</param>
 public readonly record struct ModuleSocReading(double? Percent, bool? Plugged);
 
 /// <summary>
-/// Where the manual goal of a device with a module-owned SoC goal (the EV module's synthetic spec) reads its state of charge: the module's estimate, not the raw
-/// signal, which a sleeping car reports every few hours. Read only; it does no work.
+/// Where the manual goal of a device with a module-owned SoC goal (the EV module's synthetic spec) reads its state of charge: the module's value, not the raw
+/// signal, which may be unavailable or stale while the module still knows the car's last report. Read only; it does no work.
 /// </summary>
 public interface IModuleSocSource
 {
@@ -279,7 +279,7 @@ public sealed class ManualGoalStore : IManualGoalControl, IGoalSource
     }
 
     /// <summary>
-    /// Why a SoC goal on the module's device is over before its deadline: the car is unplugged, or the module's estimate has reached the target. Null otherwise,
+    /// Why a SoC goal on the module's device is over before its deadline: the car is unplugged, or the module's value has reached the target. Null otherwise,
     /// also when the module has no reading (an unknown state ends nothing).
     /// </summary>
     private string? ModuleReason(SwitchboardConfiguration? configuration, DeviceName device, ManualGoal goal)
@@ -356,15 +356,15 @@ public sealed class ManualGoalStore : IManualGoalControl, IGoalSource
 
             if (spec.ModuleOwned)
             {
-                // The module's estimate, not the raw signal: a sleeping car reports every few hours while it charges. A "charge now" is placed as soon as possible
+                // The module's value, not the raw signal (for the EV module the car's last report, 2026-12-05). A "charge now" is placed as soon as possible
                 // (2026-11-06), not in the cheapest hours before its deadline.
-                if (_moduleSoc?.Read(device) is not { Percent: { } estimate })
+                if (_moduleSoc?.Read(device) is not { Percent: { } modulePercent })
                 {
                     inactive.Add(new InactiveGoal(device, GoalInactiveReason.InputStale, GoalInputKind.Soc, GoalOrigin.Manual, GoalKind.Soc, goal.Hard));
                     continue;
                 }
 
-                var moduleSoc = new SocTarget(goal.Target, estimate);
+                var moduleSoc = new SocTarget(goal.Target, modulePercent);
                 requests.Add(new GoalRequest(device, moduleSoc, moduleSoc.Remaining(capacity, loss), goal.Deadline, TimeSpan.Zero, goal.Hard, spec.Sources, goal.Hard, GoalOnMet.Opportunistic, GoalOrigin.Manual, revision, Asap: true));
                 continue;
             }

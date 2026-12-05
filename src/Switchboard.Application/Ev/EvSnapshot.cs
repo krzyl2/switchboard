@@ -19,9 +19,10 @@ namespace Switchboard.Application.Ev;
 /// <param name="LastFullAt">When the weekly full charge last reached its target.</param>
 /// <param name="Plugged">True when plugged (or when no plugged signal is declared), false when unplugged, null when the state is unknown or unavailable; read by the manual goal to end on unplug.</param>
 /// <param name="ChargeNowSocPercent">
-/// The SoC a charge-now plans with and ends on (2026-11-10): the estimate; without one the lowest value the car can hold (its last changed reading plus the
-/// energy seen since); with no reading at all 0, so the whole battery is asked for. The user asked for charging now: a lower value only plans more energy, and the
-/// car stops itself when full. Null only when no SoC can be computed at all (invalid capacity).
+/// The SoC a charge-now plans with, is refused on and ends on (2026-12-05): the car's own last reported value, never the estimate; with no reading at all 0, so
+/// the whole battery is asked for. The charge stops only once the car reports its target: the estimate ran ahead of the car near full (stopped at 97 % with
+/// "Szybko do 100 %", and a new charge-now was refused as already at target). A lower value only plans more energy, and the car stops itself when full.
+/// Null only when no SoC can be computed at all (invalid capacity).
 /// </param>
 public sealed record EvSnapshot(
     DateTimeOffset ComputedAt,

@@ -177,7 +177,7 @@ public sealed class EvEngine(
             ev1.Plugged.Configured && ev1.IsPlugged is null,
             state.LastFullAt,
             plugged,
-            step.Estimate.Percent ?? step.Estimate.LowerBoundPercent ?? (step.Estimate.Gap == SocEstimateGap.NoReading ? 0 : null))
+            step.Estimate.Gap == SocEstimateGap.InvalidCapacity ? null : step.State.AnchorPercent ?? 0)
         {
             KwhPerKmSource = kwhPerKmSource,
         };

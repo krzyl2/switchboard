@@ -17,19 +17,22 @@ namespace Switchboard.Infrastructure.Mqtt;
 /// (auto, pv_only, full_charge), <c>number.switchboard_ev_charge_now_target</c> (the SoC the next charge-now runs to, percent) and
 /// <c>select.switchboard_ev_command</c> (2026-11-06, replaces the charge-now button): <c>charge_now</c> charges now from any zone within the protection limits,
 /// <c>hold</c> takes the grid away (PV surplus still charges), <c>auto</c> ends either; each command also ends by itself (target, unplug, its duration), and
-/// the select then shows <c>auto</c> again. A command is exactly one of a select's options or a number in (0, 100]; anything else is ignored. They change only
+/// the select then shows <c>auto</c> again. <c>number.switchboard_ev_charge_to</c> (2026-12-05) starts a charge-now to the value set, in one command (a dashboard
+/// button for each level, no second command whose order could slip, no remembered target); it shows the target of the charge-now in force, unknown when none runs.
+/// A command is exactly one of a select's options or a number in (0, 100]; anything else is ignored. They change only
 /// the add-on's own state through <see cref="IEvControl"/> (the same door as the web API): "Off" is the device's own override select. While no valid
 /// configuration is known the entities announced earlier are kept (nothing is retracted), and without an <c>ev:</c> section they are retracted like any entity
 /// no longer declared.
-/// Unless the add-on option <c>mqtt_enabling_commands</c> is on, MQTT may only do what takes the grid away: the mode <c>pv_only</c>, the number, the command
-/// <c>hold</c>, and <c>auto</c> while it only ends a charge-now. The modes <c>auto</c> and <c>full_charge</c>, <c>charge_now</c>, and <c>auto</c> ending a hold
-/// can charge from the grid, so each is refused, logged, and the select is set back to what is in force.
+/// Unless the add-on option <c>mqtt_enabling_commands</c> is on, MQTT may only do what takes the grid away: the mode <c>pv_only</c>, the target number, the command
+/// <c>hold</c>, and <c>auto</c> while it only ends a charge-now. The modes <c>auto</c> and <c>full_charge</c>, <c>charge_now</c>, the charge-to number and <c>auto</c>
+/// ending a hold can charge from the grid, so each is refused, logged, and the entity is set back to what is in force.
 /// </summary>
 public sealed class EvEntities : IMqttEntitySource
 {
     public const string ModeObjectId = "ev_mode";
     public const string TargetObjectId = "ev_charge_now_target";
     public const string CommandObjectId = "ev_command";
+    public const string ChargeToObjectId = "ev_charge_to";
 
     public const string CommandAuto = "auto";
     public const string CommandChargeNow = "charge_now";
@@ -63,12 +66,17 @@ public sealed class EvEntities : IMqttEntitySource
 
     public event EventHandler? Changed;
 
-    /// <summary>The three command topics while an <c>ev:</c> section is in force, none otherwise; exactly what the topic guard allows.</summary>
+    /// <summary>The four command topics while an <c>ev:</c> section is in force, none otherwise; exactly what the topic guard allows.</summary>
     public IReadOnlyList<string> CommandTopics => _control.Configured == true ? Topics(_mqtt.BaseTopic) : [];
 
-    /// <summary>The command topic of each of the three entities: the one place the topic guard and this source agree on.</summary>
+    /// <summary>The command topic of each of the four entities: the one place the topic guard and this source agree on.</summary>
     public static IReadOnlyList<string> Topics(string baseTopic) =>
-        [GuardEntities.CommandTopic(baseTopic, ModeObjectId), GuardEntities.CommandTopic(baseTopic, TargetObjectId), GuardEntities.CommandTopic(baseTopic, CommandObjectId)];
+    [
+        GuardEntities.CommandTopic(baseTopic, ModeObjectId),
+        GuardEntities.CommandTopic(baseTopic, TargetObjectId),
+        GuardEntities.CommandTopic(baseTopic, CommandObjectId),
+        GuardEntities.CommandTopic(baseTopic, ChargeToObjectId),
+    ];
 
     public MqttEntitySet Current()
     {
@@ -122,6 +130,22 @@ public sealed class EvEntities : IMqttEntitySource
                         ["retain"] = false,
                     }),
                     Command(_control.Manual),
+                    null),
+                new MqttEntity(
+                    Number,
+                    ChargeToObjectId,
+                    Config(Number, ChargeToObjectId, "EV charge to", state: true, new()
+                    {
+                        ["command_topic"] = GuardEntities.CommandTopic(_mqtt.BaseTopic, ChargeToObjectId),
+                        ["min"] = 1,
+                        ["max"] = 100,
+                        ["step"] = 1,
+                        ["unit_of_measurement"] = "%",
+                        ["mode"] = "box",
+                        ["optimistic"] = false,
+                        ["retain"] = false,
+                    }),
+                    _control.Manual.ChargeNow is { } running ? running.TargetPercent.ToString("0.##", CultureInfo.InvariantCulture) : GuardEntities.Unknown,
                     null)),
             true);
     }
@@ -168,6 +192,10 @@ public sealed class EvEntities : IMqttEntitySource
         {
             Command(payload);
         }
+        else if (string.Equals(topic, topics[3], StringComparison.Ordinal))
+        {
+            ChargeTo(payload);
+        }
     }
 
     private void Command(string payload)
@@ -207,6 +235,30 @@ public sealed class EvEntities : IMqttEntitySource
             _logger.LogWarning("EV command {Command} was refused: {Result}", payload, result);
 
             // The select is not optimistic: publish again so Home Assistant shows what is in force, not the refused option.
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private void ChargeTo(string payload)
+    {
+        if (!double.TryParse(payload, NumberStyles.Float, CultureInfo.InvariantCulture, out var percent) || !ManualGoal.TargetInRange(GoalKind.Soc, percent))
+        {
+            _logger.LogWarning("Ignored an EV charge-to that is not above 0 and at most 100");
+            return;
+        }
+
+        if (!_enablingCommands)
+        {
+            RefuseEnabling("EV charge to");
+            return;
+        }
+
+        var result = _control.StartChargeNow(percent, null);
+        if (result is not (EvControlResult.Done or EvControlResult.Unchanged))
+        {
+            _logger.LogWarning("EV charge to {Target} % was refused: {Result}", percent, result);
+
+            // The number is not optimistic: publish again so Home Assistant shows the charge-now in force, not the refused value.
             Changed?.Invoke(this, EventArgs.Empty);
         }
     }

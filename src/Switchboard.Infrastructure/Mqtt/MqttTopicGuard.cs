@@ -16,7 +16,7 @@ namespace Switchboard.Infrastructure.Mqtt;
 /// Subscriptions are narrower still: exactly Home Assistant's birth topic, the kill switch's and the
 /// control switch's command topics, for each device of the current valid configuration (the
 /// declared set, re-read at every check), exactly its override select's command topic and, while that configuration holds an <c>ev:</c> section, exactly the
-/// three command topics of the EV controls. A subscription is how a message gets
+/// four command topics of the EV controls. A subscription is how a message gets
 /// in, so nothing else may be listened to: no wildcard, no prefix match, no undeclared device.
 /// </summary>
 public sealed class MqttTopicGuard

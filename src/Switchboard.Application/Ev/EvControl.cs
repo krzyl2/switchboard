@@ -29,7 +29,7 @@ public enum EvControlResult
     /// <summary>The module has no offer to plan with (none computed yet, expired or failed, or no SoC can be computed); a missing estimate alone is not this.</summary>
     SocUnknown,
 
-    /// <summary>The estimate (or, without one, the lowest SoC the car can hold) is already at or above the target.</summary>
+    /// <summary>The car's own last report (or, with no report, 0) is already at or above the target.</summary>
     AlreadyAtTarget,
 
     /// <summary>The target is not above 0 and at most 100 percent.</summary>
@@ -82,7 +82,7 @@ public interface IEvControl
 /// The user's controls of the module (docs/EV.md section 6 S6, point 3.10). It changes only the add-on's own state: the mode lives in <see cref="EvManualState"/>
 /// (the engine persists it to <c>ev.json</c>) and "charge now" is a manual hard SoC goal in the <see cref="IManualGoalControl"/> store, which the plan places and
 /// the guard still bounds. It writes no entity and commands nothing. Charge now needs <c>planner.dispatch: full</c> (a plan that does not reach dispatch cannot
-/// charge anything), a plugged car and a SoC estimate; it ends at its target, on unplug or at its deadline.
+/// charge anything), a plugged car and an offer of the module; it ends once the car reports its target, on unplug or at its deadline.
 /// </summary>
 public sealed class EvControl(
     EvManualState manual,
@@ -158,8 +158,8 @@ public sealed class EvControl(
             return EvControlResult.NotPlugged;
         }
 
-        // Without an estimate the charge plans from the lowest SoC the car can hold (2026-11-10): a meter outage or a sleeping car must not make "charge now"
-        // do nothing. Only no offer at all (none computed yet, expired, failed, invalid capacity) leaves nothing to plan with.
+        // The charge plans from the car's own last report (2026-12-05), estimate or not (2026-11-10): a meter outage or a sleeping car must not make "charge now"
+        // do nothing, and an estimate that ran ahead of the car near full must not refuse it. Only no offer at all (none computed yet, expired, failed, invalid capacity) leaves nothing to plan with.
         var now = clock.Time.GetUtcNow();
         if (snapshots.Current.Snapshot is not { ChargeNowSocPercent: { } soc } offer || now > offer.ValidUntil)
         {

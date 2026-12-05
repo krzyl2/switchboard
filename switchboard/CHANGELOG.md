@@ -2,6 +2,17 @@
 
 All notable changes to this add-on. Newest version first; format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.13.6
+
+### Fixed
+
+- Charge now runs until the car itself reports its target: it plans from, is refused on and ends on the car's own last reported SoC, never on the estimate. On 2026-12-05 "Szybko do 100 %" stopped when the estimate reached 100 % while the car had last reported 97 %, and pressing it again was refused as already at target.
+- A target below 100 % may now overshoot by up to one report of the car (about 20 minutes of charging), and a car that never reports its target charges until it is full or the charge-now ends. The reserve, the trip and the weekly full charge still end on the estimate.
+
+### Added
+
+- `number.switchboard_ev_charge_to`: setting it starts a charge-now to that SoC in one command, for a dashboard button per level; it shows the target of the charge-now in force. Needs the add-on option `mqtt_enabling_commands`.
+
 ## 0.13.5
 
 ### Fixed

@@ -127,7 +127,7 @@ public sealed class EvManualControlTests
     public void Charge_now_is_a_manual_hard_goal_that_replaces_the_modules_goals_and_never_double_counts()
     {
         // Why: B8/B9. The module's own goals and a manual goal on one device would add up in the plan; the manual goal wins and the module offers nothing. The goal
-        // runs on the module's SoC estimate and is hard (a person asked), without margin. 2026-11-06: "charge now" means now, so it may use any zone (the device's
+        // runs on the car's last reported SoC and is hard (a person asked), without margin. 2026-11-06: "charge now" means now, so it may use any zone (the device's
         // own sources may be pv_only) and the plan places it in the earliest slots, not the cheapest before its deadline.
         var rig = PlugedAt(40);
         Assert.NotEmpty(rig.Offer().Requests);
@@ -197,11 +197,11 @@ public sealed class EvManualControlTests
     }
 
     [Fact]
-    public void Charge_now_without_a_soc_estimate_plans_from_the_lowest_soc_the_car_can_hold()
+    public void Charge_now_without_a_soc_estimate_plans_from_the_cars_last_report()
     {
         // Why: live 2026-11-10. After a meter outage the estimate was gone while the car slept, and "Szybko do 100 %" from HA was refused three times (the
         // select fell back to auto with no reason shown). The user asked for charging now: a lower SoC only plans more energy and the car stops itself when
-        // full, so the charge plans from the last changed reading plus the energy seen since, or from 0 with no reading at all.
+        // full, so the charge plans from the car's last report (2026-12-05; the energy seen since only ever ran ahead of the car), or from 0 with no reading at all.
         var gap = new EvRig(planner: Full, charger: EvRig.ChargerWithStop);
         gap.PlugInCar(78);
         gap.ChargerReported = DeviceLevels.Max(gap.ChargerSpec);
@@ -244,9 +244,9 @@ public sealed class EvManualControlTests
     }
 
     [Fact]
-    public void Charge_now_ends_when_the_estimate_reaches_its_target()
+    public void Charge_now_ends_when_the_car_reports_its_target()
     {
-        // Why: "ends at the target". The manual goal's own opportunist on_met would otherwise carry on charging after the goal is met.
+        // Why: "ends at the target", as the car reports it. The manual goal's own opportunist on_met would otherwise carry on charging after the goal is met.
         var rig = PlugedAt(40);
         rig.Control.StartChargeNow(80, TimeSpan.FromHours(6));
         rig.Tick();
@@ -260,6 +260,42 @@ public sealed class EvManualControlTests
         Assert.Empty(rig.GoalStore.Current.Goals);
         Assert.Null(rig.Control.Manual.ChargeNow);
         Assert.Null(rig.Saved!.ChargeNow);
+    }
+
+    [Fact]
+    public void Charge_now_runs_until_the_car_reports_its_target_however_far_the_estimate_has_run()
+    {
+        // Why: live 2026-12-05. "Szybko do 100 %" from 91 %: the car reported 97 % at 08:25, the estimate (the charger's energy since that report) reached
+        // 100 % at 08:36 and the charge stopped; the car, asleep, never reported again, Home Assistant kept 97 %, and pressing "Szybko" again was refused as
+        // already at target. Near full the estimate runs ahead of the car (2-3 December: stopped at an estimated 100 %, the car reported 99 %). The maintainer:
+        // the car knows when to stop, so a charge-now plans from, is refused on and ends on the car's own report.
+        var rig = PlugedAt(97);
+        Assert.Equal(EvControlResult.Done, rig.Control.StartChargeNow(100, TimeSpan.FromHours(12)));
+        rig.ChargerWatts = 3600;
+        rig.Cruise(TimeSpan.FromMinutes(12));
+        Assert.Equal(100, rig.Tick().SocPercent);
+
+        rig.GoalStore.Expire(rig.Now);
+        rig.Tick();
+        Assert.Contains(Car, rig.GoalStore.Current.Goals.Keys);
+        Assert.NotNull(rig.Control.Manual.ChargeNow);
+        var request = Assert.Single(rig.ManualOffer().Requests);
+        Assert.Equal(97, ((SocTarget)request.Target).CurrentPercent);
+        Assert.Equal(3 / 100.0 * 18 * 1.10, request.RemainingKwh, 9);
+
+        // Stopped by hand at an estimated 100 %, it can be asked for again while the car says 97 %.
+        Assert.Equal(EvControlResult.Done, rig.Control.CancelChargeNow());
+        Assert.Equal(EvControlResult.Done, rig.Control.StartChargeNow(100, TimeSpan.FromHours(12)));
+
+        rig.Advance(TimeSpan.FromMinutes(1));
+        rig.PushSoc(100);
+        rig.Tick();
+        rig.GoalStore.Expire(rig.Now);
+        rig.Tick();
+
+        Assert.Empty(rig.GoalStore.Current.Goals);
+        Assert.Null(rig.Control.Manual.ChargeNow);
+        Assert.Equal(EvControlResult.AlreadyAtTarget, rig.Control.StartChargeNow(100, null));
     }
 
     [Fact]
