@@ -168,7 +168,7 @@ Order: S0 -> S1 -> (S2 || S3) -> S5 -> (S6 || S7) -> S8. About 10 to 13 agent-da
 | No time at home before the departure | hard goal shows `infeasible` | plan note |
 | Not plugged | no goal, no control, nothing reserved; dispatch keeps the charger off (`device_not_ready`, 2026-11-09) and its surplus goes to the devices behind it | `ev_not_plugged` |
 | Plugged but the go-e is unavailable or its link is lost (plugged state `unavailable`) | goals inactive | `ev_not_plugged` or input reason |
-| PV forecast missing or stale | existing `pv_forecast_missing`, zero PV, zones in `sources`, hard goals by escalation | `ev_forecast_missing` |
+| PV forecast missing or stale | existing `pv_forecast_missing`, zero PV, zones in `sources`, hard goals by escalation (since 2026-12-15 only up to what the trip itself needs, section 14) | `ev_forecast_missing` |
 | Clock step, DST (23 and 25 hour days, ambiguous or nonexistent local calendar times), weekly day in local time | absolute deadlines, naive calendar times in the add-on zone | tests on 2026-03-29 and 2026-10-25 |
 | Add-on zone differs from the HA zone | calendar times misread: show the zone in `api/ev`, issue if the entity's own zone attribute disagrees | issue |
 | Restart | mode, charge-now, kWh/km, last trip from `ev.json`; plan not persisted; first plan after `start_delay`; v2 until then | `status absent` |
@@ -236,7 +236,7 @@ A manual hard SoC goal for the EV device in the existing manual goal store (`Man
 
 Maintainer's model (`DECISIONS.md` 2026-11-06): the car as cheap as possible; a night charge must not take the place of the next day's PV.
 
-- `control.ev.floor` is the reserve R, due at the next local `control.ev.floor_by` (default `"15:00"`, never 00:00), hard, PV and the cheapest zone, no escalation. The planner places the window's forecast PV first and the rest in the earliest cheap hours: sunny forecast, empty night; dull forecast, the night charges to R. Beside a trip ready before `floor_by` the floor is due at the ready moment and escalates (2026-11-02 rule kept). Maintainer: 50.
+- `control.ev.floor` is the reserve R, due at the next local `control.ev.floor_by` (default `"15:00"`, never 00:00), hard, PV and the cheapest zone, no escalation. The planner places the window's forecast PV first and the rest in the earliest cheap hours: sunny forecast, empty night; dull forecast, the night charges to R. Beside a trip ready before `floor_by` the floor is due at the ready moment and escalates (2026-11-02 rule kept), since 2026-12-15 only up to what the trip itself needs (section 14). Maintainer: 50 (90 since 2026-12-05, winter).
 - Trip target `clamp(floor + trip SoC + control.ev.trip_margin, 100)`; `floor_after` and `reserve` are removed (`unknown_key`). Maintainer: margin 10.
 - `control.ev.floor_soc_max_age` (default 12h, at least `soc_max_age`): past `soc_max_age` only for its age, the estimate still feeds the floor and, since 2026-11-26, the trip (`SocEstimate.AgedPercent`); they are then the only goals, with the note `ev_soc_stale`.
 - The weekly full charge counts on any day: the first time in a local week the estimate reaches the weekly target, `LastFullAt` is recorded.
@@ -247,3 +247,11 @@ Maintainer's model (`DECISIONS.md` 2026-11-06): the car as cheap as possible; a 
 - The device card offers no "Want now" on the EV device; it points to the EV controls.
 - Live migration: `ev_charger.sources: pv_only` and `planner.dispatch: full`, so the grid reaches the car only through the plan.
 - 0.13.1: the trip goal draws from PV and the cheapest zone like the floor, never from the charger's own sources (live they are `pv_only`).
+
+## 14. As built: only the trip's own need from a dearer zone (2026-12-15)
+
+- The level the trip itself needs: `ev.hybrid_threshold + trip SoC + control.ev.trip_margin`, at most 100. A dearer zone may bring the car up to it by the ready moment, never above: the reserve and the trip's points above the floor come from PV and the cheapest zone or are left short (`at_risk`, shortfall shown).
+- The trip and the floor due at its ready moment carry `GoalRequest.EscalateKwh` = energy from the SoC to that level; the floor at `floor_by` carries 0 (no zone outside its sources even when infeasible); the weekly full charge and the cap carry none (soft).
+- The planner counts the car's energy by the cutoff over the goals due no later, so the split between floor and trip does not change what is bought.
+- Live case: floor 90, 18 km trip at 14:00, car at 74 % at 09:00: nothing in the morning peak, 13:00-13:30 off-peak only; at 45 % the morning peak brings only the part of 45 → 57.55 % the off-peak half hour cannot (`EvTripMinimumPlanTests`).
+- Details and reasons: `DECISIONS.md` 2026-12-15.

@@ -101,6 +101,17 @@ internal sealed class GoalWork
 
     public double Shortfall => Planned ? Math.Max(0, Need - Placed) : 0;
 
+    /// <summary>The device's other goals in this run (set once all are described).</summary>
+    public IReadOnlyList<GoalWork> Siblings { get; set; } = [];
+
+    /// <summary>
+    /// How much more may come from outside the goal's sources (<see cref="GoalRequest.EscalateKwh"/>): the limit less what is placed for the device by the cutoff,
+    /// by this goal and by the device's goals due no later (all of their energy lies before it); unlimited without a limit.
+    /// </summary>
+    public double EscalationRoom => Request.EscalateKwh is { } limit
+        ? Math.Max(0, limit - Placed - Siblings.Where(o => o.Cutoff <= Cutoff).Sum(o => o.Placed))
+        : double.PositiveInfinity;
+
     public double Cost => Allocs.Sum(a => (a.Cost * new KilowattHours(a.Kwh)).Amount);
 
     /// <summary>What the request and the input say about the goal, before anything is placed.</summary>

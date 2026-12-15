@@ -12,7 +12,7 @@ namespace Switchboard.Domain.Ev;
 
 public enum EvGoalKind
 {
-    /// <summary>The next calendar trip: hard, due at the trip's start, ready <c>ready_margin</c> before it.</summary>
+    /// <summary>The next calendar trip: hard, due at the trip's start, ready <c>ready_margin</c> before it; a dearer zone only for the points the trip itself needs.</summary>
     Trip,
 
     /// <summary>The weekly (or requested) full charge: soft, due at the next local midnight, PV first and then the cheapest zone.</summary>
@@ -21,7 +21,7 @@ public enum EvGoalKind
     /// <summary>The surplus cap: soft, due at the next local midnight, PV only, stops when met.</summary>
     Cap,
 
-    /// <summary>The floor (the reserve): hard, PV and the cheapest zone, due at the next local <c>floor_by</c> without escalation, so the window's forecast PV is placed first and the rest in the earliest cheap hours; beside a trip ready before that, due when the car must be ready and escalating like the trip.</summary>
+    /// <summary>The floor (the reserve): hard, PV and the cheapest zone, due at the next local <c>floor_by</c> without escalation, so the window's forecast PV is placed first and the rest in the earliest cheap hours; beside a trip ready before that, due when the car must be ready and escalating like the trip, but only for the points the trip itself needs (never for the reserve).</summary>
     Floor,
 }
 
@@ -77,6 +77,9 @@ public sealed record EvComposerInput
     /// <summary>The consumption to plan with: learned, else the fallback.</summary>
     public required double KwhPerKm { get; init; }
 
+    /// <summary>The SoC at which the car's electric range reaches zero (<c>ev.hybrid_threshold</c>); 0 for a car whose whole battery drives it. A trip needs it under its own points.</summary>
+    public double HybridThresholdPercent { get; init; }
+
     /// <summary>The next trip as parsed; a trip whose start has passed is ignored here (B4).</summary>
     public Trip? NextTrip { get; init; }
 
@@ -116,6 +119,9 @@ public sealed record EvComposerInput
 /// <item>The revision names only what the goal is (B3): never the target, the SoC or the deadline of a daily goal.</item>
 /// <item>A trip is offered only while its start is ahead (B4); the margin is the goal's, the deadline the trip start (B2b).</item>
 /// <item>When every need is zero the highest-target goal is still offered, met, so that its <c>on_met: stop</c> keeps the device from falling back to the v2 opportunist.</item>
+/// <item>Only what the trip itself needs may come from a dearer zone (2026-12-15): the hybrid threshold, the trip's points and the margin. An escalating goal
+/// may add other zones only while the car's energy by the ready moment is below that level; the reserve and the points above it keep to PV and the cheapest
+/// zone, and every other hard goal may not leave its sources at all, even when it cannot be met.</item>
 /// </list>
 /// </summary>
 public static class EvComposer
@@ -132,6 +138,9 @@ public static class EvComposer
         string? TripKey)
     {
         public double NeedKwh { get; set; }
+
+        /// <summary>The limit on energy from a dearer zone (<see cref="GoalRequest.EscalateKwh"/>); null for a soft goal.</summary>
+        public double? EscalateKwh { get; set; }
     }
 
     public static EvComposition Compose(EvComposerInput input)
@@ -191,6 +200,9 @@ public static class EvComposer
         var candidates = new List<Candidate>();
         FrozenTarget? frozen = input.Frozen;
 
+        // The SoC the trip itself needs at departure: below it the car would not make the trip on electricity. Null without a trip.
+        double? tripMinimum = null;
+
         // The weekly full charge counts on any day (2026-11-06): the first time in a local week the estimate reaches its target, whatever the day; a requested
         // full charge counts when it reaches its own target, so the mode can end. An aged estimate records nothing.
         var fullTarget = fullRequested ? Math.Max(p.WeeklyFull.TargetPercent, 100) : p.WeeklyFull.TargetPercent;
@@ -215,8 +227,9 @@ public static class EvComposer
                 var key = TripKey(trip);
                 var fresh = TargetSocRule.ForTrip(trip.Km, input.KwhPerKm, input.CapacityKwh, p);
                 frozen = TargetSocRule.Freeze(input.Frozen, key, fresh, input.Now, p);
+                tripMinimum = Math.Min(100, input.HybridThresholdPercent + frozen.Target.TripSocPercent + p.TripMarginPoints);
                 // PV and the cheapest zone, like the floor, whatever the charger's own sources say (2026-11-06: live, the charger is pv_only so the grid comes
-                // only through the plan); a dearer zone only through escalation, for what the departure still needs.
+                // only through the plan); a dearer zone only through escalation, for what the departure itself needs (2026-12-15: never the reserve on top).
                 candidates.Add(new Candidate(
                     EvGoalKind.Trip, frozen.Target.Percent, trip.Start, true, cheapSources, true, p.ReadyMargin, p.Spread, key));
             }
@@ -235,8 +248,8 @@ public static class EvComposer
             // The floor is the reserve, due at the next floor_by (2026-11-06): the planner places the window's forecast PV first and the rest in the earliest
             // cheap hours, so the night charges only what the sun is not expected to bring. A trip ready before that moves it there (start less ready margin),
             // so the floor takes the first points and the trip asks only for the points above it; those points were the trip's, so the floor then escalates
-            // like the trip. A ready moment already passed, or one that meets another goal's deadline and would merge into it, leaves no floor deadline before
-            // the departure, so the trip carries the whole way from the SoC.
+            // like the trip, but only for the points below what the trip itself needs. A ready moment already passed, or one that meets another goal's deadline
+            // and would merge into it, leaves no floor deadline before the departure, so the trip carries the whole way from the SoC.
             var tripGoal = candidates.FirstOrDefault(c => c.Kind == EvGoalKind.Trip);
             var ready = tripGoal?.Deadline - tripGoal?.Margin;
             var beforeTrip = ready is { } readyAt && readyAt < floorBy;
@@ -254,6 +267,12 @@ public static class EvComposer
         foreach (var c in ordered)
         {
             c.NeedKwh = TargetSocRule.EnergyToDrawKwh(basePercent, c.TargetPercent, input.CapacityKwh, p.LossFraction);
+            // 2026-12-15: the live floor of 90 % bought the morning peak for a car at 74 % with a 22-point trip. A dearer zone may bring the car only up to what
+            // the trip itself needs, counted from the SoC (the planner adds up the car's energy by the cutoff); a hard goal that does not escalate may not leave
+            // its sources even when it cannot be met.
+            c.EscalateKwh = !c.Hard ? null
+                : c.Escalate ? TargetSocRule.EnergyToDrawKwh(soc, tripMinimum ?? 0, input.CapacityKwh, p.LossFraction)
+                : 0;
             basePercent = Math.Max(basePercent, c.TargetPercent);
         }
 
@@ -326,7 +345,8 @@ public static class EvComposer
             GoalOnMet.Stop,
             GoalOrigin.Module,
             Revision(c, input),
-            PowerCaps: caps);
+            PowerCaps: caps,
+            EscalateKwh: c.EscalateKwh);
         // Only the cap is quiet (B12: a PV-only goal a cloudy evening cannot fill); a weekly full charge left short is a real shortfall.
         return new EvGoalOffer(c.Kind, request, c.Spread, QuietShortfall: c.Kind == EvGoalKind.Cap);
     }

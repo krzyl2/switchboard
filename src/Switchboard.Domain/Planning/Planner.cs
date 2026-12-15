@@ -85,6 +85,11 @@ public static class Planner
                 works.Add(GoalWork.Describe(_ctx, request, device));
             }
 
+            foreach (var w in works)
+            {
+                w.Siblings = [.. works.Where(o => !ReferenceEquals(o, w) && o.Device.Id == w.Device.Id)];
+            }
+
             return works;
         }
     }

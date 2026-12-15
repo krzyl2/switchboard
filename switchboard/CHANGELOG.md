@@ -2,6 +2,14 @@
 
 All notable changes to this add-on. Newest version first; format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.13.7
+
+### Fixed
+
+- The EV reserve (`control.ev.floor`) is charged only from PV and the cheapest zone, also when a trip is due before `floor_by`. On 2026-12-15 a floor of 90 % made the plan buy the morning peak from 08:32 for a car back at 74 % with an 18 km trip at 14:00.
+- A dearer zone brings the car only up to what the trip itself needs: `ev.hybrid_threshold` + the trip's SoC + `control.ev.trip_margin`, counting the cheap energy that arrives before the car must be ready. Whatever the reserve and the trip target still lack is shown as a shortfall (`at_risk`).
+- Charge now and its level buttons are unchanged: they still charge in any zone.
+
 ## 0.13.6
 
 ### Fixed

@@ -296,11 +296,11 @@ public static class PlanVerifier
     private static double DeliverableAlone(PlanInput input, PlanDevice device, GoalRequest goal)
     {
         // Within what the goal may use: its sources, or any zone when it may escalate (only a deadline inside the horizon escalates: what lies beyond it a later
-        // plan can still serve) or is already past its deadline.
+        // plan can still serve) or is already past its deadline. A goal whose escalation is limited to nothing keeps to its sources.
         var sources = goal.Sources ?? device.Sources ?? SourceSet.Any;
         var ceilingKw = new Watts(Planner.CeilingW(device, input.CapacityW)).ToKilowatts();
         var cutoff = goal.Deadline is null || goal.Deadline <= input.Now ? input.Inputs.Grid.To : goal.UsableDeadline!.Value > input.Now ? goal.UsableDeadline.Value : goal.Deadline.Value;
-        var anyZone = (goal.Escalate && cutoff <= input.Inputs.Grid.To) || (goal.Deadline is { } due && due <= input.Now);
+        var anyZone = ((goal.Escalate && cutoff <= input.Inputs.Grid.To) || (goal.Deadline is { } due && due <= input.Now)) && goal.EscalateKwh is not <= Tolerance;
         if (device.MinW > 0 && ceilingKw.ToWatts().Value + Tolerance < device.MinW)
         {
             // Its minimum power is above what the static limits leave it: it can never run.

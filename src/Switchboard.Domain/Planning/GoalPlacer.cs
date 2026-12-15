@@ -17,8 +17,15 @@ internal static class GoalPlacer
         {
             // Urgent: from now, earliest first, whatever the plan would rather wait for (the forecast may have failed).
             var anyZone = w.Request.Escalate || w.Missed || w.Infeasible;
-            var cells = ctx.Cells(w, anyZone, valueTest: false).OrderBy(c => c.Slot).ThenBy(c => c.Source is EnergySource.Surplus ? 0 : 1).ThenBy(c => PlanContext.Key(c.Cost)).ThenBy(c => c.Source, EnergySource.Ordering).ToList();
-            ledger.Fill(ctx, w.Device, cells, w.Need, w.Allocs, urgent: true);
+            if (anyZone && w.Request.EscalateKwh is not null)
+            {
+                // The sources first, earliest first; then other zones, earliest first, only while the device's energy by the cutoff is below the limit.
+                ledger.Fill(ctx, w.Device, UrgentCells(ctx, w, anyZone: false), w.Need, w.Allocs, urgent: true);
+                ledger.Fill(ctx, w.Device, UrgentCells(ctx, w, anyZone: true), Math.Min(w.Shortfall, w.EscalationRoom), w.Allocs, urgent: true);
+                return;
+            }
+
+            ledger.Fill(ctx, w.Device, UrgentCells(ctx, w, anyZone), w.Need, w.Allocs, urgent: true);
             return;
         }
 
@@ -50,6 +57,9 @@ internal static class GoalPlacer
         w.Capped = false;
     }
 
+    private static List<Cell> UrgentCells(PlanContext ctx, GoalWork w, bool anyZone) =>
+        ctx.Cells(w, anyZone, valueTest: false).OrderBy(c => c.Slot).ThenBy(c => c.Source is EnergySource.Surplus ? 0 : 1).ThenBy(c => PlanContext.Key(c.Cost)).ThenBy(c => c.Source, EnergySource.Ordering).ToList();
+
     private static List<Cell> RegularCells(PlanContext ctx, GoalWork w)
     {
         // A spread goal finishes as late as its window allows (the equal-cost tie goes to the later slot); every other goal keeps the earliest. An asap goal
@@ -67,11 +77,13 @@ internal static class GoalPlacer
     private static void PlaceRegular(PlanContext ctx, CapacityLedger ledger, GoalWork w)
     {
         ledger.Fill(ctx, w.Device, RegularCells(ctx, w), w.Need, w.Allocs, urgent: false);
-        if (w.Hard && w.Request.Escalate && !w.BeyondHorizon && w.Shortfall > Planner.Tolerance)
+        // A limited escalation counts everything already in the device by the cutoff and adds other zones only up to the limit.
+        var escalation = Math.Min(w.Shortfall, w.EscalationRoom);
+        if (w.Hard && w.Request.Escalate && !w.BeyondHorizon && escalation > Planner.Tolerance)
         {
             var extended = ctx.Cells(w, anyZone: true, valueTest: false).OrderBy(c => PlanContext.Key(c.Cost)).ThenBy(c => c.Slot).ThenBy(c => c.Source, EnergySource.Ordering).ToList();
             var before = w.Placed;
-            ledger.Fill(ctx, w.Device, extended, w.Shortfall, w.Allocs, urgent: true);
+            ledger.Fill(ctx, w.Device, extended, escalation, w.Allocs, urgent: true);
             w.MarkEscalated(w.Placed > before + Planner.Tolerance);
         }
 

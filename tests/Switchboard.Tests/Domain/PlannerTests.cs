@@ -71,6 +71,80 @@ public sealed class PlannerTests
         Assert.Empty(PlanVerifier.Verify(input, plan));
     }
 
+    private static readonly SourceSet Cheap = SourceSet.PvAnd([new ZoneId("cheap")]);
+
+    // Four dear hours (1.00) and then one cheap hour (0.50) before a deadline at 05:00: on its own sources a 2 kW device gets 2 kWh.
+    private static PlanInputs DearThenCheap() => Custom(Midnight, 10, i => i == 4 ? ("cheap", 0.5, 0.2, 0) : ("dear", 1.0, 0.2, 0));
+
+    private static double DearKwh(PlanSnapshot plan, DeviceName device) =>
+        Runs(plan, device).Where(e => e.Class is EnergySource.Grid g && g.Zone == new ZoneId("dear")).Sum(e => e.EnergyKwh);
+
+    [Theory]
+    [InlineData(null, 3.0, 0.0)]
+    [InlineData(3.0, 1.0, 2.0)]
+    [InlineData(0.0, 0.0, 3.0)]
+    public void A_limited_escalation_adds_other_zones_only_up_to_the_limit_and_reports_the_rest(double? limit, double dear, double shortfall)
+    {
+        // Why: 2026-12-15. The EV module lets a dearer zone supply only what the trip itself needs; the reserve on top must keep to the cheap zone. The 2 kWh of
+        // the cheap hour count toward the limit (they are in the device by the cutoff), so a limit of 3 buys 1 kWh of the dear zone, a limit of 0 none.
+        var input = Make(DearThenCheap(), [Dev(DeviceA, L1, sources: Cheap)], [Goal(DeviceA, 5, Midnight.AddHours(5), sources: Cheap) with { EscalateKwh = limit }]);
+
+        var plan = Solve(input);
+
+        Assert.Equal(dear, DearKwh(plan, DeviceA), 9);
+        Assert.Equal(shortfall, plan.Device(DeviceA)!.Goals.Single().ShortfallKwh, 9);
+        Assert.Empty(PlanVerifier.Verify(input, plan));
+    }
+
+    [Fact]
+    public void A_limited_escalation_counts_the_energy_of_the_devices_goals_due_no_later_whatever_their_order()
+    {
+        // Why: the EV module splits the car's need into a reserve and a trip, both ready at one moment; the limit is the car's energy by then. Whichever goal takes
+        // the cheap hour, the dear zone supplies only the limit less those 2 kWh. Counted per goal, the order that leaves the cheap hour to the other goal would
+        // buy the whole limit at the dear price, and the refiner prefers it (it places more).
+        var reserve = Goal(DeviceA, 2, Midnight.AddHours(5), sources: Cheap, escalate: false, revision: 1);
+        var trip = Goal(DeviceA, 3, Midnight.AddHours(6), margin: TimeSpan.FromHours(1), sources: Cheap, revision: 2) with { EscalateKwh = 3 };
+        var input = Make(DearThenCheap(), [Dev(DeviceA, L1, sources: Cheap)], [reserve, trip]);
+
+        var plan = Solve(input);
+
+        Assert.Equal(1, DearKwh(plan, DeviceA), 9);
+        Assert.Equal(3, Runs(plan, DeviceA).Sum(e => e.EnergyKwh), 9);
+        Assert.Empty(PlanVerifier.Verify(input, plan));
+    }
+
+    [Fact]
+    public void A_goal_limited_to_no_escalation_whose_sources_hold_nothing_before_its_deadline_is_a_valid_empty_plan()
+    {
+        // Why: a reserve due before a morning trip with no cheap hour left before the car must be ready. The verifier must not count the dear hours as energy the
+        // goal could have had: it would call the empty plan a hard goal left unmet, the plan would be refused, and dispatch would lose its plan for the car.
+        var input = Make(Flat(10, zone: "dear"), [Dev(DeviceA, L1, sources: Cheap)], [Goal(DeviceA, 4, Midnight.AddHours(3), sources: Cheap) with { EscalateKwh = 0 }]);
+
+        var plan = Solve(input);
+
+        Assert.Empty(Runs(plan, DeviceA));
+        Assert.Equal(4, plan.Device(DeviceA)!.Goals.Single().ShortfallKwh, 9);
+        Assert.Empty(PlanVerifier.Verify(input, plan));
+    }
+
+    [Fact]
+    public void An_infeasible_goal_with_a_limit_runs_from_now_on_its_sources_and_on_other_zones_only_up_to_the_limit()
+    {
+        // Why: an infeasible (or late) goal runs from now on every zone; with a limit only up to it, counting the cheap energy it gets before the cutoff, else the
+        // reserve (or more of the trip's need than the cheap hours leave) would be bought in the peak whenever the car arrives late. 9.9 kWh by 02:00 at 2 kW
+        // cannot be met: the cheap hour brings 2 kWh, so a limit of 3 lets 1 kWh come from the dear hour now.
+        var inputs = Custom(Midnight, 10, i => i == 1 ? ("cheap", 0.5, 0.2, 0) : ("dear", 1.0, 0.2, 0));
+        var input = Make(inputs, [Dev(DeviceA, L1, sources: Cheap)], [Goal(DeviceA, 9.9, Midnight.AddHours(2), sources: Cheap) with { EscalateKwh = 3 }]);
+
+        var plan = Solve(input);
+
+        Assert.Equal(GoalStatus.Infeasible, plan.Device(DeviceA)!.Goals.Single().Status);
+        Assert.Equal(1, DearKwh(plan, DeviceA), 9);
+        Assert.Equal(3, Runs(plan, DeviceA).Sum(e => e.EnergyKwh), 9);
+        Assert.All(Runs(plan, DeviceA), e => Assert.Equal(PlanWant.Urgent, e.Want));
+        Assert.Empty(PlanVerifier.Verify(input, plan));
+    }
+
     [Fact]
     public void A_hard_goal_that_cannot_be_met_even_at_full_power_is_infeasible_and_gets_everything_from_now()
     {

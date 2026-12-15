@@ -20,6 +20,12 @@ public readonly record struct PowerCap(DateTimeOffset From, DateTimeOffset To, d
 /// <param name="QuietShortfall">Energy this goal leaves unplaced does not raise the plan's <c>goal_shortfall</c> note (a PV-only cap that a cloudy evening cannot fill).</param>
 /// <param name="PowerCaps">Ceilings of the goal's grid energy in given intervals, kept only while the goal places as much at no higher cost under them; default or empty: none.</param>
 /// <param name="Asap">The plan places this goal's energy in the earliest slots its sources allow, whatever they cost (a manual "charge now"), instead of the cheapest.</param>
+/// <param name="EscalateKwh">
+/// A limit on energy from outside the goal's sources (escalation, and a missed or infeasible goal), in kWh drawn: such energy is added only while everything
+/// the plan places for the device by the goal's cutoff (this goal and the device's goals due no later) is below it; the rest keeps to the sources and is
+/// reported as a shortfall. Null: no limit, as <see cref="Escalate"/> says. The EV module sets it to what the trip itself needs, so the reserve never comes
+/// from a dearer zone (2026-12-15).
+/// </param>
 public sealed record GoalRequest(
     DeviceName Device,
     GoalTarget Target,
@@ -35,7 +41,8 @@ public sealed record GoalRequest(
     bool Spread = false,
     bool QuietShortfall = false,
     ImmutableArray<PowerCap> PowerCaps = default,
-    bool Asap = false)
+    bool Asap = false,
+    double? EscalateKwh = null)
 {
     public GoalKind Kind => Target.Kind;
 

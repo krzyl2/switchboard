@@ -245,6 +245,38 @@ public sealed class EvComposerTests
     }
 
     [Fact]
+    public void Only_what_the_trip_itself_needs_may_come_from_a_dearer_zone_and_never_the_reserve()
+    {
+        // Why: 2026-12-15, live. With the floor at 90 % the trip's target is 100 %, and the floor beside the trip escalated: the car, back at 74 % at 08:14 with an
+        // 18 km trip at 14:00 (22.55 points), was charged in the morning peak although the trip needs 25 (hybrid) + 22.55 + 10 = 57.55 %. Both goals escalating
+        // toward the departure carry the same limit: the energy from the SoC to that level; other hard goals may not leave their sources, soft ones are unlimited.
+        var p = Defaults with { FloorPercent = 90 };
+        var trip = new Trip("Odbiór dzieci", Local(2026, 12, 15, 14), 18);
+        Compose(74, out var floor, out var tripGoal);
+        Assert.True(floor.Escalate);
+        Assert.True(tripGoal.Escalate);
+        Assert.Equal(0, floor.EscalateKwh);
+        Assert.Equal(0, tripGoal.EscalateKwh);
+
+        Compose(45, out floor, out tripGoal);
+        var tripMinimumKwh = (57.55 - 45) / 100 * 18 * 1.10;
+        Assert.Equal(tripMinimumKwh, floor.EscalateKwh!.Value, 9);
+        Assert.Equal(tripMinimumKwh, tripGoal.EscalateKwh!.Value, 9);
+
+        var alone = EvComposer.Compose(Input(Friday, 20));
+        Assert.Equal(0, alone.Goals.Single(g => g.Kind == EvGoalKind.Floor).Request.EscalateKwh);
+        Assert.Null(alone.Goals.Single(g => g.Kind == EvGoalKind.Cap).Request.EscalateKwh);
+        Assert.Null(Assert.Single(EvComposer.Compose(Input(Saturday, 40)).Goals).Request.EscalateKwh);
+
+        void Compose(double soc, out GoalRequest f, out GoalRequest t)
+        {
+            var c = EvComposer.Compose(Input(Local(2026, 12, 15, 9), soc, trip, kwhPerKm: 0.2255, p: p) with { HybridThresholdPercent = 25 });
+            f = c.Goals.Single(g => g.Kind == EvGoalKind.Floor).Request;
+            t = c.Goals.Single(g => g.Kind == EvGoalKind.Trip).Request;
+        }
+    }
+
+    [Fact]
     public void The_floor_is_due_at_the_next_floor_by_after_the_suns_hours_so_the_night_is_charged_only_for_what_the_forecast_will_not_bring()
     {
         // Why: 2026-11-06. A floor due the next morning has no PV in its window and always charges the night; due at 15:00 the planner sees the day's forecast
