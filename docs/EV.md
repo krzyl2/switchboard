@@ -189,7 +189,7 @@ The user's controls of the module (EV-09). They change only the add-on's own sta
 
 ### Modes
 
-`auto` (the module's own rules), `pv_only` (surplus only: the cap goal, no floor, no trip) and `full_charge` (one-off: the weekly goal at 100 % on any day, ending as late as the window allows; the module returns to `auto` by itself once the estimate reaches 100 % and records the full charge). "Off" is not a mode: it is the device's own `force_off` override, set by the user and never by the module. The mode is kept in `ev.json` and survives a restart. Changes are atomic in memory at once (`EvManualState`); the engine persists them on its next computation (the only writer of `ev.json`).
+`auto` (the module's own rules), `pv_only` (surplus only: the cap goal, no floor, no trip) and `full_charge` (one-off: the weekly goal at 100 % on any day, ending as late as the window allows; the module returns to `auto` by itself once the car reports 100 % (2026-12-17, before that the estimate) and records the full charge). "Off" is not a mode: it is the device's own `force_off` override, set by the user and never by the module. The mode is kept in `ev.json` and survives a restart. Changes are atomic in memory at once (`EvManualState`); the engine persists them on its next computation (the only writer of `ev.json`).
 
 ### Web API (ingress only, JSON body required, body at most 512 bytes, strict keys)
 
@@ -222,7 +222,7 @@ A manual hard SoC goal for the EV device in the existing manual goal store (`Man
 - Seeding from `ev.json` is per field: a mode or a charge-now the user set before the engine's first computation wins for that field, the other field comes from the file.
 - The engine clears an expired or orphaned charge-now by reading the manual goal inside the atomic state update, so a charge-now that begins during a computation (goal first, then state) is never cleared on a goal that did not exist yet.
 - An unknown plugged state (signal configured but stale) does not block the start of a charge-now; only an explicit "not plugged" does. The goal then ends on a later explicit unplug, never on an unknown state.
-- A requested `full_charge` stays in force until the SoC estimate reaches 100 %: a car that tops out at 99 % or is unplugged keeps the mode until it is changed by hand (known, to be reviewed after the shadow week).
+- A requested `full_charge` stays in force until the car reports 100 % (2026-12-17, before that the estimate): a car that tops out at 99 % or is unplugged keeps the mode until it is changed by hand (known, to be reviewed after the shadow week).
 
 ## 12. As built: hybrid threshold, held floor, power bands (2026-11-02)
 
@@ -239,7 +239,7 @@ Maintainer's model (`DECISIONS.md` 2026-11-06): the car as cheap as possible; a 
 - `control.ev.floor` is the reserve R, due at the next local `control.ev.floor_by` (default `"15:00"`, never 00:00), hard, PV and the cheapest zone, no escalation. The planner places the window's forecast PV first and the rest in the earliest cheap hours: sunny forecast, empty night; dull forecast, the night charges to R. Beside a trip ready before `floor_by` the floor is due at the ready moment and escalates (2026-11-02 rule kept), since 2026-12-15 only up to what the trip itself needs (section 14). Maintainer: 50 (90 since 2026-12-05, winter).
 - Trip target `clamp(floor + trip SoC + control.ev.trip_margin, 100)`; `floor_after` and `reserve` are removed (`unknown_key`). Maintainer: margin 10.
 - `control.ev.floor_soc_max_age` (default 12h, at least `soc_max_age`): past `soc_max_age` only for its age, the estimate still feeds the floor and, since 2026-11-26, the trip (`SocEstimate.AgedPercent`); they are then the only goals, with the note `ev_soc_stale`.
-- The weekly full charge counts on any day: the first time in a local week the estimate reaches the weekly target, `LastFullAt` is recorded.
+- The weekly full charge counts on any day: the first time in a local week the car reports the weekly target (2026-12-17, section 15; before that the estimate), `LastFullAt` is recorded.
 - Charge now (manual goal on the EV device): any zone (`SourceSet.Any`), `GoalRequest.Asap` (earliest slots, whatever they cost), no power bands; default target 100 %, 12 h. Still needs `planner.dispatch: full`.
 - Hold ("don't charge now"): `POST api/ev/hold` (`{}` or `{"durationMinutes":n}`), `DELETE api/ev/hold`, `manual.hold { active, until }` in `GET api/ev`, `holdDurationS` in parameters, refusal `no_hold`. The module offers what PV only offers (cap on surplus, no grid) until `control.ev.hold.duration` (default 3h, at most 7 days), an explicit unplug or a cancel; any planner mode. Persisted in `ev.json` (`hold`, optional, no schema bump). Hold and charge now end each other.
 - MQTT: `select.switchboard_ev_command` (`auto | charge_now | hold`, state = what runs) replaces `button.switchboard_ev_charge_now` (retracted on upgrade). Without `mqtt_enabling_commands` MQTT may take the grid away (`hold`, `auto` ending a charge-now, mode `pv_only`, the number), not give it (`charge_now`, `auto` ending a hold, modes `auto`/`full_charge`).
@@ -255,3 +255,11 @@ Maintainer's model (`DECISIONS.md` 2026-11-06): the car as cheap as possible; a 
 - The planner counts the car's energy by the cutoff over the goals due no later, so the split between floor and trip does not change what is bought.
 - Live case: floor 90, 18 km trip at 14:00, car at 74 % at 09:00: nothing in the morning peak, 13:00-13:30 off-peak only; at 45 % the morning peak brings only the part of 45 → 57.55 % the off-peak half hour cannot (`EvTripMinimumPlanTests`).
 - Details and reasons: `DECISIONS.md` 2026-12-15.
+
+## 15. As built: the trip and the weekly full charge end on the car's report (2026-12-17)
+
+- The trip and the weekly (or requested) full charge count their need from the car's own last report (`EvComposerInput.ReportedSocPercent`, the estimator's anchor), never above the estimate; the floor and the cap keep the estimate. Each base rises with the targets below it, so a report behind the estimate adds nothing below the floor (B2 holds).
+- Above the floor the needs then add up to the highest target less the report (the B2 bound counted from the report, `EvComposerTests`); through the planner the last points stay in the cheap zone and the goal stays open until the report (`EvReportEndPlanTests`). The wait is still bounded by `control.ev.drift_limit_kwh`: energy drawn with no changed report past it drops the estimate and the module's goals, as before.
+- So they end (`goal_met`, `on_met: stop`) only once the car reports their target, and `LastFullAt` is recorded (and a requested full charge ends) only when the car reports the weekly target. The planner's needs, cost rules and `EscalateKwh` are otherwise unchanged (the escalation limit still counts from the estimate).
+- Why: BYD's manual asks for a full AC charge at least once a week and balances the cells at the end of a charge. Live, the estimate ran ahead of the car near full: on 2026-12-07 a trip clamped to 100 % stopped as met at a reported 97 %, and the weeks of 2026-11-23 and 2026-12-07 had no 100 % reported. Same rule as charge-now since 2026-12-05; overshoot of a target below 100 by up to one report interval is accepted.
+- Details: `DECISIONS.md` 2026-12-17.

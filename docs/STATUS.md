@@ -112,3 +112,7 @@ Verified 2026-11-21: .NET 4516, web 1545, build 0 warnings, `check:offline` OK; 
 ## The trip plans on an aged SoC (0.13.5, 2026-11-26)
 
 A trip goal, like the floor, plans with a SoC estimate too old only for its age, up to `control.ev.floor_soc_max_age` (`DECISIONS.md` 2026-11-26): live, a car asleep and plugged since 18:37 lost its 14:00 trip goal at 00:37, the night stayed empty and the trip charged in the morning peak. Weekly full and cap still wait for a fresh estimate. Live since 2026-11-26: `control.ev.floor_soc_max_age: 24h` (12 h left about an hour of margin that night). .NET 4517, build 0 warnings.
+
+## Trip and weekly full charge end on the car's report (unreleased, 2026-12-17)
+
+The trip and the weekly full charge count from the car's last report, so they stop and `LastFullAt` is recorded only once the car reports the target; the floor and the cap keep the estimate (`docs/EV.md` section 15, `DECISIONS.md` 2026-12-17). Reason: BYD's weekly full charge; live weeks of 2026-11-23 and 2026-12-07 had no 100 % reported. .NET 4537, build 0 warnings.

@@ -156,6 +156,61 @@ public sealed class EvComposerTests
     }
 
     [Fact]
+    public void A_trip_to_100_percent_ends_when_the_car_reports_it_not_on_the_estimate()
+    {
+        // Why: 2026-12-17 (BYD: a full charge balances the cells at its end). Live 2026-12-07 a trip clamped to 100 % stopped as met at a reported 97 %: the
+        // estimate (the last report plus the charger's energy) runs ahead of the car near full. The trip counts from the car's own report, as a charge-now does.
+        var trip = new Trip("t", Local(2026, 10, 31, 6), 400);
+
+        var ahead = EvComposer.Compose(Input(Friday, 100, trip) with { ReportedSocPercent = 97 });
+        var goal = Assert.Single(ahead.Goals, g => g.Kind == EvGoalKind.Trip).Request;
+        Assert.Equal((100.0, 97.0), (((SocTarget)goal.Target).TargetPercent, ((SocTarget)goal.Target).CurrentPercent));
+        Assert.Equal(3 / 100.0 * 18 * 1.10, goal.RemainingKwh, 9);
+
+        var reported = EvComposer.Compose(Input(Friday, 100, trip) with { ReportedSocPercent = 100 });
+        Assert.All(reported.Goals, g => Assert.True(GoalMath.IsMet(g.Request.RemainingKwh)));
+    }
+
+    [Fact]
+    public void The_weekly_full_charge_is_recorded_and_met_only_when_the_car_reports_it()
+    {
+        // Why: 2026-12-17. BYD asks for a full AC charge at least once a week. Recorded on the estimate, a week whose only "full" charge ended at a reported
+        // 97-98 % counts as done (live: the weeks of 2026-11-23 and 2026-12-07 had no 100 % reported) and the weekend asks for nothing.
+        var ahead = EvComposer.Compose(Input(Saturday, 100) with { ReportedSocPercent = 98 });
+        Assert.False(ahead.WeeklyFullReached);
+        Assert.Equal(2 / 100.0 * 18 * 1.10, Assert.Single(ahead.Goals, g => g.Kind == EvGoalKind.WeeklyFull).Request.RemainingKwh, 9);
+
+        Assert.True(EvComposer.Compose(Input(Saturday, 100) with { ReportedSocPercent = 100 }).WeeklyFullReached);
+        Assert.False(EvComposer.Compose(Input(Friday, 100, fullRequested: true) with { ReportedSocPercent = 99 }).WeeklyFullReached);
+    }
+
+    [Fact]
+    public void The_floor_still_ends_on_the_estimate()
+    {
+        // Why: 2026-12-17, the maintainer kept the floor as it is: only the trip and the weekly full charge wait for the car's report. A floor of 90 % met by the
+        // estimate asks for nothing while the car's last report says 88 %.
+        var c = EvComposer.Compose(Input(Friday, 90, p: Defaults with { FloorPercent = 90 }) with { ReportedSocPercent = 88 });
+
+        Assert.All(c.Goals, g => Assert.True(GoalMath.IsMet(g.Request.RemainingKwh)));
+    }
+
+    [Fact]
+    public void A_report_behind_the_estimate_adds_nothing_below_the_floor()
+    {
+        // Why: B2 with the two bases of 2026-12-17. The floor counts from the estimate (85 %); the trip counts from its report (80 %) but only above the floor's
+        // 90 %, so the lag below the floor is not asked twice: 5 + 10 points, the same as from the estimate alone.
+        var trip = new Trip("t", Local(2026, 10, 30, 14), 400);
+        var c = EvComposer.Compose(Input(Friday, 85, trip, p: Defaults with { FloorPercent = 90 }) with { ReportedSocPercent = 80 });
+
+        Assert.Equal(5 / 100.0 * 18 * 1.10, c.Goals.Single(g => g.Kind == EvGoalKind.Floor).Request.RemainingKwh, 9);
+        Assert.Equal(10 / 100.0 * 18 * 1.10, c.Goals.Single(g => g.Kind == EvGoalKind.Trip).Request.RemainingKwh, 9);
+
+        // Above the floor the lag is the trip's own: estimate 95, report 92 asks 8 points, the bound is the highest target less the report, never more.
+        var above = EvComposer.Compose(Input(Friday, 95, trip, p: Defaults with { FloorPercent = 90 }) with { ReportedSocPercent = 92 });
+        Assert.Equal(8 / 100.0 * 18 * 1.10, Total(above), 9);
+    }
+
+    [Fact]
     public void A_requested_full_charge_is_reported_when_it_reaches_its_target_even_after_a_full_charge_this_week()
     {
         // Why: the full_charge mode ends when the caller hears it was reached; recorded once a week or not, the request must still end.

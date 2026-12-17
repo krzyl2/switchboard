@@ -124,6 +124,7 @@ public sealed class EvEngine(
             Plugged = plugged,
             SocPercent = step.Estimate.Percent,
             FloorSocPercent = step.Estimate.FloorPercent,
+            ReportedSocPercent = step.State.AnchorPercent,
             KwhPerKm = kwhPerKm,
             HybridThresholdPercent = ev.HybridThresholdPercent,
             NextTrip = next,

@@ -2,6 +2,14 @@
 
 All notable changes to this add-on. Newest version first; format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.13.8
+
+### Fixed
+
+- The trip and the weekly full charge run until the car itself reports their target, like charge now: they count from the car's own last reported SoC, never from the estimate. On 2026-12-07 a trip to 100 % stopped at a reported 97 %, and the weeks of 2026-11-23 and 2026-12-07 had no 100 % reported, while BYD asks for a full AC charge at least once a week.
+- The weekly full charge (and a requested full charge) counts as done only when the car reports the target.
+- The reserve (`control.ev.floor`) and the PV cap still end on the estimate. A trip target below 100 % may overshoot by up to one report of the car; energy drawn with no new report past `control.ev.drift_limit_kwh` still drops the estimate.
+
 ## 0.13.7
 
 ### Fixed

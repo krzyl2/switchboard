@@ -35,7 +35,7 @@ public sealed record EvGoalOffer(EvGoalKind Kind, GoalRequest Request, bool Spre
 /// <param name="Notes">Conditions on top of it (calendar unavailable, range unusable, forecast missing, no planner dispatch).</param>
 /// <param name="Goals">The goals offered, with unique deadlines and incremental needs; empty when the module wants nothing.</param>
 /// <param name="Frozen">The trip target frozen for the next trip (pass it back next time); null without a trip.</param>
-/// <param name="WeeklyFullReached">The SoC reached the weekly full target for the first time this local week, on any day (or a requested full charge reached its own): the caller records <c>LastFullAt</c>.</param>
+/// <param name="WeeklyFullReached">The car reported the weekly full target for the first time this local week, on any day (or a requested full charge reached its own; 2026-12-17, before that the estimate): the caller records <c>LastFullAt</c>.</param>
 public sealed record EvComposition(
     EvAssessmentCode Code,
     ImmutableArray<EvAssessmentCode> Notes,
@@ -73,6 +73,12 @@ public sealed record EvComposerInput
 
     /// <summary>The estimate the floor and the trip may plan with (<see cref="SocEstimate.FloorPercent"/>): while <see cref="SocPercent"/> is null only for its age, they are the goals offered.</summary>
     public double? FloorSocPercent { get; init; }
+
+    /// <summary>
+    /// The car's own last report (the estimator's anchor, 2026-12-17): the trip and the weekly full charge count from it, never from above the estimate, so they
+    /// end only once the car reports their target. Null: the estimate stands in.
+    /// </summary>
+    public double? ReportedSocPercent { get; init; }
 
     /// <summary>The consumption to plan with: learned, else the fallback.</summary>
     public required double KwhPerKm { get; init; }
@@ -112,7 +118,7 @@ public sealed record EvComposerInput
 /// Turns the car's situation into at most four goals (EV-06, docs/EV.md sections 3, 4 and 2a). Pure.
 /// <list type="bullet">
 /// <item>Needs are incremental (B2): goals are absolute SoC targets against the same SoC, so each goal is asked only for the part above the goals with a
-/// lower target; the sum is exactly (highest target - SoC) x capacity x (1 + loss), never more. The cap is not offered at all when a trip or weekly goal asks
+/// lower target; the sum is exactly (highest target - SoC) x capacity x (1 + loss), never more (with the trip and the weekly goal counting from the car's report, see below). The cap is not offered at all when a trip or weekly goal asks
 /// for at least as much, so a soft PV-only goal never owns energy a hard goal is due.</item>
 /// <item>Deadlines are unique (B8): the trip is its start, the weekly and cap goals the next local midnight, the floor the next local <c>floor_by</c> (never midnight) or the trip's ready moment when that comes first. Goals that meet at one deadline
 /// merge into the one that ranks first (trip, weekly, cap): a soft one merges its need into a soft winner and is dropped under the trip.</item>
@@ -122,6 +128,10 @@ public sealed record EvComposerInput
 /// <item>Only what the trip itself needs may come from a dearer zone (2026-12-15): the hybrid threshold, the trip's points and the margin. An escalating goal
 /// may add other zones only while the car's energy by the ready moment is below that level; the reserve and the points above it keep to PV and the cheapest
 /// zone, and every other hard goal may not leave its sources at all, even when it cannot be met.</item>
+/// <item>The trip and the weekly full charge end on the car's own report (2026-12-17), like a charge-now: their needs count from the last reported SoC, so the
+/// estimate, which runs ahead of the car near full, cannot end them early; the full charge is recorded only once the car reports it. The floor and the cap keep
+/// the estimate. Each base rises with the targets below it, so a report behind the estimate adds nothing below the floor; above it the sum is bounded by the
+/// highest target less the report instead of the estimate.</item>
 /// </list>
 /// </summary>
 public static class EvComposer
@@ -192,6 +202,10 @@ public static class EvComposer
         }
 
         var soc = Math.Clamp(rawSoc, 0, 100);
+
+        // 2026-12-17: BYD asks for a full charge at least once a week and balances the cells at its end; the estimate ran ahead of the car near full (a trip to
+        // 100 % stopped at a reported 97 % on 2026-12-07, and that week had no full charge). Never above the estimate: a lower value only plans more energy.
+        var reported = input.ReportedSocPercent is { } r && double.IsFinite(r) ? Math.Clamp(Math.Min(r, soc), 0, 100) : soc;
         var fullRequested = input.FullChargeRequested || input.Mode == EvMode.FullCharge;
         var midnight = NextLocalMidnight(input.Now, input.Zone);
         var floorBy = NextLocal(p.FloorBy, input.Now, input.Zone);
@@ -203,12 +217,12 @@ public static class EvComposer
         // The SoC the trip itself needs at departure: below it the car would not make the trip on electricity. Null without a trip.
         double? tripMinimum = null;
 
-        // The weekly full charge counts on any day (2026-11-06): the first time in a local week the estimate reaches its target, whatever the day; a requested
-        // full charge counts when it reaches its own target, so the mode can end. An aged estimate records nothing.
+        // The weekly full charge counts on any day (2026-11-06): the first time in a local week the car reports its target (2026-12-17), whatever the day; a
+        // requested full charge counts when the car reports its own target, so the mode can end. An aged estimate records nothing.
         var fullTarget = fullRequested ? Math.Max(p.WeeklyFull.TargetPercent, 100) : p.WeeklyFull.TargetPercent;
         var weeklyReached = !aged
             && (fullRequested || (!p.WeeklyFull.Days.IsDefaultOrEmpty && p.WeeklyFull.TargetPercent > 0 && !FullThisWeek(input)))
-            && GoalMath.IsMet(TargetSocRule.EnergyToDrawKwh(soc, fullTarget, input.CapacityKwh, p.LossFraction));
+            && GoalMath.IsMet(TargetSocRule.EnergyToDrawKwh(reported, fullTarget, input.CapacityKwh, p.LossFraction));
 
         if (aged)
         {
@@ -262,11 +276,13 @@ public static class EvComposer
 
         // Incremental needs: ascending by target, the floor first among equals (it is held before anything else is due), then a tie goes to the goal that ranks
         // first (it takes the increment, the others get zero).
+        // The trip and the weekly full charge count from the car's report (2026-12-17), the others from the estimate; both bases rise with each target.
         var ordered = candidates.OrderBy(c => c.TargetPercent).ThenBy(c => c.Kind == EvGoalKind.Floor ? 0 : 1).ThenBy(c => c.Kind).ToList();
         var basePercent = soc;
+        var reportedBase = reported;
         foreach (var c in ordered)
         {
-            c.NeedKwh = TargetSocRule.EnergyToDrawKwh(basePercent, c.TargetPercent, input.CapacityKwh, p.LossFraction);
+            c.NeedKwh = TargetSocRule.EnergyToDrawKwh(EndsOnReport(c.Kind) ? reportedBase : basePercent, c.TargetPercent, input.CapacityKwh, p.LossFraction);
             // 2026-12-15: the live floor of 90 % bought the morning peak for a car at 74 % with a 22-point trip. A dearer zone may bring the car only up to what
             // the trip itself needs, counted from the SoC (the planner adds up the car's energy by the cutoff); a hard goal that does not escalate may not leave
             // its sources even when it cannot be met.
@@ -274,6 +290,7 @@ public static class EvComposer
                 : c.Escalate ? TargetSocRule.EnergyToDrawKwh(soc, tripMinimum ?? 0, input.CapacityKwh, p.LossFraction)
                 : 0;
             basePercent = Math.Max(basePercent, c.TargetPercent);
+            reportedBase = Math.Max(reportedBase, c.TargetPercent);
         }
 
         var needs = candidates.ToDictionary(c => c.Kind, c => c.NeedKwh);
@@ -304,10 +321,12 @@ public static class EvComposer
             .ToImmutableArray();
         var goals = emitted
             .OrderBy(c => c.Deadline is null ? 1 : 0).ThenBy(c => c.Deadline).ThenBy(c => c.Kind)
-            .Select(c => ToOffer(c, input, soc, caps))
+            .Select(c => ToOffer(c, input, EndsOnReport(c.Kind) ? reported : soc, caps))
             .ToImmutableArray();
         return new EvComposition(code, notes.ToImmutable(), goals, frozen, weeklyReached);
     }
+
+    private static bool EndsOnReport(EvGoalKind kind) => kind is EvGoalKind.Trip or EvGoalKind.WeeklyFull;
 
     private static Candidate CapCandidate(EvParameters p, DateTimeOffset midnight) =>
         new(EvGoalKind.Cap, p.CapPercent, midnight, false, SourceSet.PvOnly, false, TimeSpan.Zero, false, null);

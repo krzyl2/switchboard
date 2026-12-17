@@ -789,6 +789,35 @@ public sealed class EvGoalSourceFailureTableTests
     }
 
     [Fact]
+    public void The_weekly_full_charge_waits_for_the_car_to_report_it_while_the_estimate_reads_full()
+    {
+        // Why: 2026-12-17. BYD asks for a full AC charge at least once a week and balances the cells at its end; the estimate (the last report plus the charger's
+        // energy) runs ahead of the car near full. Recorded on the estimate, the week counts as done at a reported 97 % and the charge stops there.
+        var rig = new EvRig();
+        rig.AdvanceTo(EvRig.Local(2026, 10, 31, 10));
+        rig.PlugInCar(97);
+        rig.Tick();
+        rig.ChargerWatts = 3600;
+        for (var i = 0; i < 15; i++)
+        {
+            rig.Advance(TimeSpan.FromMinutes(1));
+            rig.PushPlugged();
+            rig.Tick();
+        }
+
+        var snapshot = rig.Keeper.Current.Snapshot!;
+        Assert.Equal(100.0, snapshot.SocPercent);
+        Assert.Null(rig.Saved?.LastFullAt);
+        var weekly = Assert.Single(snapshot.Composition.Goals, g => g.Kind == EvGoalKind.WeeklyFull);
+        Assert.False(GoalMath.IsMet(weekly.Request.RemainingKwh));
+
+        rig.PushSoc(100);
+        rig.Tick();
+
+        Assert.NotNull(rig.Saved?.LastFullAt);
+    }
+
+    [Fact]
     public void Without_an_ev_section_the_source_offers_nothing_and_computes_nothing()
     {
         // Why: a configuration from before the module must decide byte for byte as before; the source answers an empty offer and the keeper publishes no snapshot.
